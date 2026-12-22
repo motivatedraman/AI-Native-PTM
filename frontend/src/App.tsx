@@ -491,14 +491,55 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeView === 'dailylog' && (
-              <DailyLogView
-                onSelectTask={handleSelectTask}
-              />
-            )}
+            {(activeView === 'dailylog' || activeView === 'weeklyreview') && (
+              <div className="space-y-4">
+                <div
+                  className="flex items-center justify-between pb-3"
+                  style={{ borderBottom: '1px solid rgb(var(--sx-border-2))' }}
+                >
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg" style={{ background: 'rgb(var(--sx-card))', border: '1px solid rgb(var(--sx-border))' }}>
+                    <button
+                      onClick={() => setActiveView('dailylog')}
+                      className="px-3 py-1 rounded text-xs font-medium transition-colors"
+                      style={{
+                        background: activeView === 'dailylog' ? 'rgb(var(--sx-raised))' : 'transparent',
+                        color: activeView === 'dailylog' ? 'rgb(var(--st-100))' : 'rgb(var(--st-500))',
+                      }}
+                    >
+                      Daily
+                    </button>
+                    <button
+                      onClick={() => setActiveView('weeklyreview')}
+                      className="px-3 py-1 rounded text-xs font-medium transition-colors"
+                      style={{
+                        background: activeView === 'weeklyreview' ? 'rgb(var(--sx-raised))' : 'transparent',
+                        color: activeView === 'weeklyreview' ? 'rgb(var(--st-100))' : 'rgb(var(--st-500))',
+                      }}
+                    >
+                      Weekly
+                    </button>
+                  </div>
 
-            {activeView === 'weeklyreview' && (
-              <WeeklyReviewView />
+                  <button
+                    onClick={() => api.downloadWorklogCSV(activeView === 'weeklyreview' ? 7 : 1).catch(console.error)}
+                    className="px-2.5 py-1 rounded text-xs transition-colors"
+                    style={{
+                      background: 'rgb(var(--sx-card))',
+                      border: '1px solid rgb(var(--sx-border-2))',
+                      color: 'rgb(var(--st-400))',
+                    }}
+                    title="Export focus sessions as CSV"
+                  >
+                    Export CSV
+                  </button>
+                </div>
+
+                {activeView === 'dailylog' ? (
+                  <DailyLogView onSelectTask={handleSelectTask} />
+                ) : (
+                  <WeeklyReviewView />
+                )}
+              </div>
             )}
 
             {activeView === 'manual' && (

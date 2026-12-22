@@ -346,4 +346,18 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch focus sessions');
     return res.json();
   },
+
+  async downloadWorklogCSV(days: number = 7): Promise<void> {
+    const res = await fetch(`${API_BASE}/focus/export?days=${days}`, { headers: getHeaders() });
+    if (!res.ok) throw new Error('Failed to export worklog CSV');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nexus-worklog-${days}d.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
 };

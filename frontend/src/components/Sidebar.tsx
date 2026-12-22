@@ -9,7 +9,6 @@ import {
   Plus,
   LogOut,
   X,
-  BarChart3,
   CalendarDays,
 } from 'lucide-react';
 import { ActiveView, AIStatus } from '../types';
@@ -52,8 +51,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'inbox', label: 'Inbox', icon: Inbox, badge: taskCounts.inbox },
     { id: 'kanban', label: 'Kanban', icon: Kanban },
     { id: 'calendar', label: 'Calendar', icon: CalendarDays },
-    { id: 'dailylog', label: 'Daily Log', icon: Clock },
-    { id: 'weeklyreview', label: 'Weekly Review', icon: BarChart3 },
+    { id: 'dailylog', label: 'Log', icon: Clock },
   ];
 
   const handleNavClick = (viewId: string) => {
@@ -185,7 +183,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <nav className="px-2 py-1 space-y-0.5">
             {navItems.map((item) => {
               const Icon = item.icon;
-              const isActive = activeView === item.id;
+              const isActive =
+                activeView === item.id ||
+                (item.id === 'dailylog' && activeView === 'weeklyreview');
               return (
                 <button
                   key={item.id}
