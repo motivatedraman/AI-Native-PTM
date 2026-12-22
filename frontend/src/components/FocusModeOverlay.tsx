@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, CheckCircle2, Coffee, Pause, Play, Plus, Power } from 'lucide-react';
+import { Bell, CheckCircle2, Coffee, Maximize2, Minimize2, Pause, Play, Plus, Power, Square } from 'lucide-react';
 import { FocusTimerApi } from '../hooks/useFocusTimer';
 import { playFocusChime } from '../utils/chime';
 
@@ -22,9 +22,15 @@ function formatMinutes(mins: number): string {
 
 interface FocusModeOverlayProps {
   focus: FocusTimerApi;
+  minimized?: boolean;
+  onToggleMinimize?: () => void;
 }
 
-export const FocusModeOverlay: React.FC<FocusModeOverlayProps> = ({ focus }) => {
+export const FocusModeOverlay: React.FC<FocusModeOverlayProps> = ({
+  focus,
+  minimized = false,
+  onToggleMinimize,
+}) => {
   const [wallClock, setWallClock] = useState(() =>
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   );
@@ -91,6 +97,63 @@ export const FocusModeOverlay: React.FC<FocusModeOverlayProps> = ({ focus }) => 
   const ghostBtn =
     'flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-white/15 text-sm font-medium text-stone-300 hover:bg-white/5 hover:text-stone-100 transition-colors';
 
+  if (minimized && phase !== 'finished') {
+    const isPaused = phase === 'paused';
+    const isBreak = phase === 'break';
+    const displayMs = isBreak ? focus.breakRemainingMs : focus.remainingMs;
+    return (
+      <div
+        className="fixed bottom-4 right-4 z-50 flex items-center gap-3 px-3.5 py-2 rounded-xl view-enter"
+        style={{
+          background: 'rgb(var(--sx-modal))',
+          border: '1px solid rgb(var(--sx-border-2))',
+          boxShadow: 'var(--shadow-modal)',
+        }}
+      >
+        <button
+          onClick={isBreak ? focus.skipBreak : isPaused ? focus.resume : focus.pause}
+          className="p-1.5 rounded-lg transition-colors"
+          style={{
+            background: isBreak ? 'rgba(20,184,166,0.18)' : 'rgb(var(--sx-raised))',
+            color: isBreak ? 'rgb(45 212 191)' : 'rgb(var(--am-300))',
+          }}
+          title={isBreak ? 'End break' : isPaused ? 'Resume timer' : 'Pause timer'}
+        >
+          {isPaused ? <Play size={14} /> : <Pause size={14} />}
+        </button>
+
+        <div className="min-w-0 max-w-[180px]">
+          <div className="text-xs font-medium text-stone-100 truncate">
+            {isBreak ? 'Break' : session.taskTitle}
+          </div>
+          <div className="text-[11px] font-mono tabular-nums" style={{ color: 'rgb(var(--st-500))' }}>
+            {formatCountdown(displayMs)}
+          </div>
+        </div>
+
+        {onToggleMinimize && (
+          <button
+            onClick={onToggleMinimize}
+            className="p-1.5 rounded-lg transition-colors hover:bg-white/5"
+            style={{ color: 'rgb(var(--st-400))' }}
+            title="Expand focus view"
+          >
+            <Maximize2 size={14} />
+          </button>
+        )}
+
+        <button
+          onClick={focus.finishAbandoned}
+          className="p-1.5 rounded-lg transition-colors hover:bg-white/5"
+          style={{ color: 'rgb(var(--st-500))' }}
+          title="Stop & log elapsed time"
+        >
+          <Square size={12} />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-[100] flex flex-col items-center overflow-hidden select-none"
@@ -120,7 +183,19 @@ export const FocusModeOverlay: React.FC<FocusModeOverlayProps> = ({ focus }) => 
         >
           Nexus · Focus Mode
         </span>
-        <span className="font-mono text-sm text-stone-400 tabular-nums">{wallClock}</span>
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-sm text-stone-400 tabular-nums">{wallClock}</span>
+          {onToggleMinimize && phase !== 'finished' && (
+            <button
+              onClick={onToggleMinimize}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/10 text-xs text-stone-400 hover:text-stone-100 hover:bg-white/5 transition-colors"
+              title="Minimize to corner bar"
+            >
+              <Minimize2 size={13} />
+              <span>Mini</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Mid-session break reminder */}

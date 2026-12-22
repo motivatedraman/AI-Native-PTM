@@ -105,6 +105,7 @@ def create_task(task_in: TaskCreate, db: Session = Depends(get_db)):
         category=task_in.category or "Personal",
         project_id=task_in.project_id,
         parent_task_id=task_in.parent_task_id,
+        ai_metadata=task_in.ai_metadata,
         created_at=utcnow()
     )
 
@@ -254,6 +255,31 @@ def update_task(task_id: int, task_update: TaskUpdate, db: Session = Depends(get
     db.refresh(task)
     return task
 
+def _next_due_date(base_dt: Optional[datetime], rule: str) -> datetime:
+    """Compute the next due date for a minimal recurrence rule."""
+    anchor = as_utc(base_dt) if base_dt else utcnow()
+    if rule == "daily":
+        return anchor + timedelta(days=1)
+    if rule == "weekdays":
+        nxt = anchor + timedelta(days=1)
+        while nxt.weekday() >= 5:  # Sat=5, Sun=6
+            nxt += timedelta(days=1)
+        return nxt
+    if rule == "weekly":
+        return anchor + timedelta(days=7)
+    if rule == "monthly":
+        month = anchor.month + 1
+        year = anchor.year + (month - 1) // 12
+        month = (month - 1) % 12 + 1
+        # Clamp day to end of target month (e.g. Jan 31 -> Feb 28/29)
+        if month == 12:
+            last_day = 31
+        else:
+            last_day = (datetime(year, month + 1, 1) - timedelta(days=1)).day
+        return anchor.replace(year=year, month=month, day=min(anchor.day, last_day))
+    return anchor + timedelta(days=1)
+
+
 @router.post("/{task_id}/complete", response_model=TaskResponse)
 def complete_task(task_id: int, db: Session = Depends(get_db)):
     task = db.query(Task).filter(Task.id == task_id).first()
@@ -264,6 +290,26 @@ def complete_task(task_id: int, db: Session = Depends(get_db)):
     task.status = "done"
     task.completed_at = utcnow()
     task.updated_at = utcnow()
+
+    spawned_task = None
+    recurrence = (task.ai_metadata or {}).get("recurrence") if isinstance(task.ai_metadata, dict) else None
+    if old_status != "done" and recurrence in ("daily", "weekdays", "weekly", "monthly"):
+        spawned_task = Task(
+            title=task.title,
+            description=task.description,
+            status="planned",
+            priority=task.priority,
+            due_date=_next_due_date(task.due_date, recurrence),
+            estimated_minutes=task.estimated_minutes,
+            spent_minutes=0,
+            category=task.category,
+            project_id=task.project_id,
+            ai_metadata={"recurrence": recurrence},
+        )
+        if task.tags:
+            spawned_task.tags = list(task.tags)
+        db.add(spawned_task)
+
     db.commit()
     db.refresh(task)
 
@@ -273,6 +319,14 @@ def complete_task(task_id: int, db: Session = Depends(get_db)):
         task_id=task.id,
         details={"from_status": old_status, "to_status": "done"}
     )
+    if spawned_task is not None:
+        db.refresh(spawned_task)
+        log_activity(
+            db, action_type="task_created",
+            description=f"Scheduled next {recurrence} occurrence of '{spawned_task.title}'",
+            task_id=spawned_task.id,
+            details={"recurrence": recurrence, "from_task_id": task.id}
+        )
     return task
 
 @router.post("/{task_id}/reopen", response_model=TaskResponse)

@@ -10,6 +10,7 @@ import { AIAssistantPanel } from './components/AIAssistantPanel';
 import { FocusModeOverlay } from './components/FocusModeOverlay';
 import { StartFocusModal } from './components/StartFocusModal';
 import { ProjectsModal } from './components/ProjectsModal';
+import { FinishDayModal } from './components/FinishDayModal';
 import { TodayView } from './views/TodayView';
 import { InboxView } from './views/InboxView';
 import { KanbanView } from './views/KanbanView';
@@ -21,7 +22,7 @@ import { Task, Project, Tag, ActiveView, AIStatus, FocusFinishedResult, FocusSes
 import { api } from './services/api';
 import { Menu } from 'lucide-react';
 import { useStreak } from './utils/useStreak';
-import { todayNPT, dateStrNPT } from './utils/time';
+import { todayNPT, dateStrNPT, nptWallClockToUTCISO } from './utils/time';
 import { useFocusTimer } from './hooks/useFocusTimer';
 
 
@@ -46,9 +47,11 @@ export const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isProjectsOpen, setIsProjectsOpen] = useState(false);
+  const [isFinishDayOpen, setIsFinishDayOpen] = useState(false);
 
   // Focus Timer
   const [focusTargetTask, setFocusTargetTask] = useState<Task | null>(null);
+  const [isFocusMinimized, setIsFocusMinimized] = useState(true);
   const focusActiveRef = useRef(false);
 
   // Computed streak from completed tasks
@@ -84,7 +87,26 @@ export const App: React.FC = () => {
     },
     onFinished: handleFocusFinished,
   });
-  useEffect(() => { focusActiveRef.current = focus.isActive; }, [focus.isActive]);
+  useEffect(() => { focusActiveRef.current = focus.isActive && !isFocusMinimized; }, [focus.isActive, isFocusMinimized]);
+
+  const handleQuickToggleFocus = (task: Task) => {
+    if (focus.session?.taskId === task.id) {
+      if (focus.phase === 'paused') focus.resume();
+      else if (focus.phase === 'running') focus.pause();
+      else if (focus.phase === 'break') focus.skipBreak();
+      return;
+    }
+    setIsFocusMinimized(true);
+    focus.start(task.id, task.title, task.estimated_minutes || 25);
+  };
+
+  const handleMoveToDate = async (taskIds: number[], dueDateIso: string) => {
+    await Promise.all(
+      taskIds.map(id =>
+        api.updateTask(id, { due_date: dueDateIso, status: 'planned' }).then(handleTaskUpdated).catch(console.error)
+      )
+    );
+  };
 
   // Check auth session
   useEffect(() => {
@@ -136,10 +158,6 @@ export const App: React.FC = () => {
       setProjects(projectsRes);
       setTags(tagsRes);
       if (aiStatusRes) setAiStatus(aiStatusRes);
-      // Projects and tags can be created outside the app (directly in the
-      // Neon console, or by another session), so they are re-fetched when
-      // this tab regains focus rather than being frozen at login.
-      refreshReferenceData();
       // Background enhancement: a failed quote must never block the page.
       api.getQuote().then(setQuote).catch(() => setQuote(null));
     } catch (err) {
@@ -436,6 +454,11 @@ export const App: React.FC = () => {
                 onTaskCreated={handleTaskCreated}
                 onOpenPlanDay={() => setIsPlanDayOpen(true)}
                 onStartFocus={setFocusTargetTask}
+                activeFocusTaskId={focus.session?.taskId ?? null}
+                isFocusPaused={focus.phase === 'paused'}
+                onQuickToggleFocus={handleQuickToggleFocus}
+                onMoveToToday={(ids) => handleMoveToDate(ids, nptWallClockToUTCISO(todayNPT(), '09', '00'))}
+                onOpenFinishDay={() => setIsFinishDayOpen(true)}
               />
             )}
 
@@ -468,14 +491,55 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeView === 'dailylog' && (
-              <DailyLogView
-                onSelectTask={handleSelectTask}
-              />
-            )}
+            {(activeView === 'dailylog' || activeView === 'weeklyreview') && (
+              <div className="space-y-4">
+                <div
+                  className="flex items-center justify-between pb-3"
+                  style={{ borderBottom: '1px solid rgb(var(--sx-border-2))' }}
+                >
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg" style={{ background: 'rgb(var(--sx-card))', border: '1px solid rgb(var(--sx-border))' }}>
+                    <button
+                      onClick={() => setActiveView('dailylog')}
+                      className="px-3 py-1 rounded text-xs font-medium transition-colors"
+                      style={{
+                        background: activeView === 'dailylog' ? 'rgb(var(--sx-raised))' : 'transparent',
+                        color: activeView === 'dailylog' ? 'rgb(var(--st-100))' : 'rgb(var(--st-500))',
+                      }}
+                    >
+                      Daily
+                    </button>
+                    <button
+                      onClick={() => setActiveView('weeklyreview')}
+                      className="px-3 py-1 rounded text-xs font-medium transition-colors"
+                      style={{
+                        background: activeView === 'weeklyreview' ? 'rgb(var(--sx-raised))' : 'transparent',
+                        color: activeView === 'weeklyreview' ? 'rgb(var(--st-100))' : 'rgb(var(--st-500))',
+                      }}
+                    >
+                      Weekly
+                    </button>
+                  </div>
 
-            {activeView === 'weeklyreview' && (
-              <WeeklyReviewView />
+                  <button
+                    onClick={() => api.downloadWorklogCSV(activeView === 'weeklyreview' ? 7 : 1).catch(console.error)}
+                    className="px-2.5 py-1 rounded text-xs transition-colors"
+                    style={{
+                      background: 'rgb(var(--sx-card))',
+                      border: '1px solid rgb(var(--sx-border-2))',
+                      color: 'rgb(var(--st-400))',
+                    }}
+                    title="Export focus sessions as CSV"
+                  >
+                    Export CSV
+                  </button>
+                </div>
+
+                {activeView === 'dailylog' ? (
+                  <DailyLogView onSelectTask={handleSelectTask} />
+                ) : (
+                  <WeeklyReviewView />
+                )}
+              </div>
             )}
 
             {activeView === 'manual' && (
@@ -525,7 +589,10 @@ export const App: React.FC = () => {
         onStart={(minutes) => {
           const target = focusTargetTask;
           setFocusTargetTask(null);
-          if (target) focus.start(target.id, target.title, minutes);
+          if (target) {
+            setIsFocusMinimized(false);
+            focus.start(target.id, target.title, minutes);
+          }
         }}
       />
 
@@ -550,6 +617,13 @@ export const App: React.FC = () => {
         onProjectDeleted={handleProjectDeleted}
       />
 
+      <FinishDayModal
+        isOpen={isFinishDayOpen}
+        onClose={() => setIsFinishDayOpen(false)}
+        tasks={tasks}
+        onMoveToTomorrow={handleMoveToDate}
+      />
+
       {/* V2: Plan My Day Modal ('P' shortcut) */}
       <PlanMyDayModal
         isOpen={isPlanDayOpen}
@@ -571,8 +645,12 @@ export const App: React.FC = () => {
         onStartTask={handleStartTask}
       />
 
-      {/* Focus Mode fullscreen clock, covers everything while a session runs */}
-      <FocusModeOverlay focus={focus} />
+      {/* Focus Mode clock: fullscreen or minimized corner bar */}
+      <FocusModeOverlay
+        focus={focus}
+        minimized={isFocusMinimized}
+        onToggleMinimize={() => setIsFocusMinimized(v => !v)}
+      />
 
     </div>
   );

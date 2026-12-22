@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Timer, ChevronLeft, ChevronRight, Flame } from 'lucide-react';
+import { Play, Pause, ChevronLeft, ChevronRight, Flame, ChevronDown, CalendarArrowUp, CheckCheck, Repeat } from 'lucide-react';
 import { Task, Project } from '../types';
 import { currentHourNPT, todayNPT, dateStrNPT, formatDateLabel, formatDateNPT, nptWallClockToUTCISO } from '../utils/time';
 import { AnimatedCheck, TaskCompletionBurst } from '../components/TaskCompletionBurst';
@@ -16,9 +16,22 @@ interface TodayViewProps {
   onTaskCreated: (task: Task) => void;
   onOpenPlanDay?: () => void;
   onStartFocus?: (task: Task) => void;
+  activeFocusTaskId?: number | null;
+  isFocusPaused?: boolean;
+  onQuickToggleFocus?: (task: Task) => void;
+  onMoveToToday?: (taskIds: number[]) => void;
+  onOpenFinishDay?: () => void;
 }
 
 const PRIORITY_ORDER: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
+
+function formatDurationBadge(spent?: number, est?: number | null): string | null {
+  const s = spent || 0;
+  if (est && s > 0) return `${s}/${est}m`;
+  if (est) return `~${est}m`;
+  if (s > 0) return `${s}m`;
+  return null;
+}
 
 export const TodayView: React.FC<TodayViewProps> = ({
   tasks,
@@ -27,12 +40,19 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onToggleComplete,
   onTaskCreated,
   onStartFocus,
+  activeFocusTaskId = null,
+  isFocusPaused = false,
+  onQuickToggleFocus,
+  onMoveToToday,
+  onOpenFinishDay,
 }) => {
   const [selectedDate, setSelectedDate] = useState(todayNPT());
   const [capture, setCapture] = useState('');
   const [isCapturing, setIsCapturing] = useState(false);
   const [burstTrigger, setBurstTrigger] = useState(false);
   const [celebratingTaskIds, setCelebratingTaskIds] = useState<Set<number>>(new Set());
+  const [showOverdue, setShowOverdue] = useState(false);
+  const [focusedIdx, setFocusedIdx] = useState<number>(-1);
   const streak = useStreak(tasks);
   const burstTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captureRef = useRef<HTMLInputElement>(null);
@@ -44,7 +64,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
     return 'Good evening';
   };
 
-  const isToday = selectedDate === todayNPT();
+  const today = todayNPT();
+  const isToday = selectedDate === today;
 
   /* ── Inline capture ────────────────────────────────────────────
      A plain create with today's due date. Deliberately not the
@@ -96,9 +117,18 @@ export const TodayView: React.FC<TodayViewProps> = ({
     setSelectedDate(next.toLocaleDateString('sv-SE'));
   };
 
-  /* One list. Urgent first, then by due date, then by priority, the
-     status badge that used to sit on every row is gone because the
-     ordering now carries that signal. */
+  const overdueTasks = isToday
+    ? tasks
+        .filter(t => {
+          if (t.status === 'done' || !t.due_date) return false;
+          const ds = dateStrNPT(t.due_date);
+          return Boolean(ds && ds < today);
+        })
+        .sort((a, b) => (dateStrNPT(a.due_date) || '').localeCompare(dateStrNPT(b.due_date) || ''))
+    : [];
+
+  /* One list. Urgent first, then by creation order, the status badge
+     that used to sit on every row is gone because ordering carries it. */
   const dayTasks = tasks
     .filter(t => dateStrNPT(t.due_date) === selectedDate)
     .sort((a, b) => {
@@ -112,11 +142,17 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   const open = dayTasks.filter(t => t.status !== 'done');
   const done = dayTasks.filter(t => t.status === 'done');
-  const totalMinutes = open.reduce((acc, t) => acc + (t.estimated_minutes || 0), 0);
+  const orderedTasks = [...open, ...done];
+  const remainingMinutes = open.reduce(
+    (acc, t) => acc + Math.max(0, (t.estimated_minutes || 0) - (t.spent_minutes || 0)),
+    0
+  );
 
   const subtitle = [
     `${open.length} open`,
-    totalMinutes > 0 ? `~${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m` : null,
+    remainingMinutes > 0
+      ? `~${remainingMinutes >= 60 ? `${Math.floor(remainingMinutes / 60)}h ` : ''}${remainingMinutes % 60}m left`
+      : null,
     streak > 0 ? `${streak} day streak` : null,
   ].filter(Boolean).join(' · ');
 
@@ -127,6 +163,44 @@ export const TodayView: React.FC<TodayViewProps> = ({
     const focus = () => captureRef.current?.focus();
     window.addEventListener('nexus:focus-capture', focus);
     return () => window.removeEventListener('nexus:focus-capture', focus);
+  }, []);
+
+  /* Lightweight keyboard triage: j/ArrowDown/ArrowUp move, x complete, s start/pause, e edit */
+  const triageRef = useRef({ orderedTasks, focusedIdx, handleToggleComplete, onQuickToggleFocus, onStartFocus, onSelectTask });
+  triageRef.current = { orderedTasks, focusedIdx, handleToggleComplete, onQuickToggleFocus, onStartFocus, onSelectTask };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const { orderedTasks: list, focusedIdx: idx, handleToggleComplete: toggle, onQuickToggleFocus: quickToggle, onStartFocus: startFocus, onSelectTask: select } = triageRef.current;
+      if (e.metaKey || e.ctrlKey || e.altKey || list.length === 0) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'j' || key === 'arrowdown') {
+        e.preventDefault();
+        setFocusedIdx(prev => (prev + 1) % list.length);
+      } else if (key === 'arrowup') {
+        e.preventDefault();
+        setFocusedIdx(prev => (prev <= 0 ? list.length - 1 : prev - 1));
+      } else if (key === 'x' && idx >= 0 && list[idx]) {
+        e.preventDefault();
+        toggle(list[idx]);
+      } else if (key === 's' && idx >= 0 && list[idx]) {
+        const task = list[idx];
+        if (task.status !== 'done') {
+          e.preventDefault();
+          (quickToggle || startFocus)?.(task);
+        }
+      } else if (key === 'e' && idx >= 0 && list[idx]) {
+        e.preventDefault();
+        select(list[idx]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   return (
@@ -150,33 +224,123 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </p>
         </div>
 
-        {/* Date navigation, tertiary */}
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => shiftDay(-1)}
-            className="p-1.5 rounded transition-colors"
-            style={{ color: 'rgb(var(--st-500))' }}
-            onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-300))'; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-500))'; }}
-            title="Previous day"
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <span className="text-xs font-mono px-1" style={{ color: 'rgb(var(--st-600))' }}>
-            {isToday ? 'today' : formatDateNPT(selectedDate + 'T00:00:00', { month: 'short', day: 'numeric' })}
-          </span>
-          <button
-            onClick={() => shiftDay(1)}
-            className="p-1.5 rounded transition-colors"
-            style={{ color: 'rgb(var(--st-500))' }}
-            onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-300))'; }}
-            onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-500))'; }}
-            title="Next day"
-          >
-            <ChevronRight size={16} />
-          </button>
+        {/* Date navigation + Finish day, tertiary */}
+        <div className="flex items-center gap-2">
+          {isToday && onOpenFinishDay && (
+            <button
+              onClick={onOpenFinishDay}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs transition-colors"
+              style={{
+                background: 'rgb(var(--sx-card))',
+                border: '1px solid rgb(var(--sx-border-2))',
+                color: 'rgb(var(--st-400))',
+              }}
+              title="Wrap up today and move remaining tasks to tomorrow"
+            >
+              <CheckCheck size={13} />
+              <span className="hidden sm:inline">Finish day</span>
+            </button>
+          )}
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => shiftDay(-1)}
+              className="p-1.5 rounded transition-colors"
+              style={{ color: 'rgb(var(--st-500))' }}
+              onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-300))'; }}
+              onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-500))'; }}
+              title="Previous day"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <span className="text-xs font-mono px-1" style={{ color: 'rgb(var(--st-600))' }}>
+              {isToday ? 'today' : formatDateNPT(selectedDate + 'T00:00:00', { month: 'short', day: 'numeric' })}
+            </span>
+            <button
+              onClick={() => shiftDay(1)}
+              className="p-1.5 rounded transition-colors"
+              style={{ color: 'rgb(var(--st-500))' }}
+              onMouseEnter={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-300))'; }}
+              onMouseLeave={e => { (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-500))'; }}
+              title="Next day"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Collapsible overdue rollover strip */}
+      {isToday && overdueTasks.length > 0 && (
+        <div
+          className="rounded-lg overflow-hidden"
+          style={{
+            background: 'rgb(var(--sx-card))',
+            border: '1px solid rgb(var(--sx-border-2))',
+          }}
+        >
+          <div className="flex items-center justify-between px-3 py-2">
+            <button
+              onClick={() => setShowOverdue(v => !v)}
+              className="flex items-center gap-2 text-xs font-medium"
+              style={{ color: 'var(--rose)' }}
+            >
+              <ChevronDown
+                size={14}
+                className={`transition-transform ${showOverdue ? 'rotate-0' : '-rotate-90'}`}
+              />
+              <span>{overdueTasks.length} overdue</span>
+            </button>
+            {onMoveToToday && (
+              <button
+                onClick={() => onMoveToToday(overdueTasks.map(t => t.id))}
+                className="flex items-center gap-1 text-xs px-2 py-0.5 rounded transition-colors"
+                style={{
+                  background: 'rgb(var(--sx-raised))',
+                  color: 'rgb(var(--st-300))',
+                }}
+                title="Move all overdue tasks to today"
+              >
+                <CalendarArrowUp size={12} />
+                <span>Move all to today</span>
+              </button>
+            )}
+          </div>
+          {showOverdue && (
+            <ul className="border-t divide-y" style={{ borderColor: 'rgb(var(--sx-border))' }}>
+              {overdueTasks.map(task => (
+                <li
+                  key={task.id}
+                  className="flex items-center justify-between gap-3 px-3 py-1.5 text-xs"
+                  style={{ borderColor: 'rgb(var(--sx-border))' }}
+                >
+                  <button
+                    onClick={() => onSelectTask(task)}
+                    className="flex-1 text-left truncate"
+                    style={{ color: 'rgb(var(--st-300))' }}
+                  >
+                    {task.title}
+                  </button>
+                  <span className="font-mono flex-shrink-0" style={{ color: 'rgb(var(--st-600))' }}>
+                    {dateStrNPT(task.due_date)}
+                  </span>
+                  {onMoveToToday && (
+                    <button
+                      onClick={() => onMoveToToday([task.id])}
+                      className="px-2 py-0.5 rounded flex-shrink-0 transition-colors"
+                      style={{
+                        background: 'rgb(var(--sx-raised))',
+                        color: 'rgb(var(--st-300))',
+                      }}
+                    >
+                      Today
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Capture, always present, no modal required */}
       <form onSubmit={handleCapture} className="relative">
@@ -206,24 +370,33 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </p>
       ) : (
         <ul className="space-y-px">
-          {[...open, ...done].map(task => {
+          {orderedTasks.map((task, idx) => {
             const isDone = task.status === 'done';
             const isUrgent = task.priority === 'urgent' || task.priority === 'high';
             const celebrating = celebratingTaskIds.has(task.id);
             const doneSubs = task.subtasks?.filter(s => s.is_completed).length ?? 0;
             const totalSubs = task.subtasks?.length ?? 0;
+            const durationBadge = formatDurationBadge(task.spent_minutes, task.estimated_minutes);
+            const isActiveTimer = activeFocusTaskId === task.id;
+            const isFocused = idx === focusedIdx;
+            const recurrence = typeof task.ai_metadata?.recurrence === 'string' ? task.ai_metadata.recurrence : null;
+            const handleTimerClick = onQuickToggleFocus || onStartFocus;
 
             return (
               <li
                 key={task.id}
                 className={`group flex items-center gap-3 px-3 py-2 rounded transition-colors ${celebrating ? 'celebrate' : ''}`}
                 style={{
-                  background: celebrating ? 'transparent' : 'transparent',
-                  borderLeft: isUrgent && !isDone ? '2px solid rgb(var(--am-500))' : '2px solid transparent',
+                  background: isActiveTimer || isFocused ? 'rgb(var(--sx-card))' : 'transparent',
+                  borderLeft: isActiveTimer
+                    ? '2px solid rgb(var(--am-400))'
+                    : isUrgent && !isDone
+                      ? '2px solid rgb(var(--am-500))'
+                      : '2px solid transparent',
                   opacity: isDone ? 0.5 : 1,
                 }}
                 onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'rgb(var(--sx-card))'; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = 'transparent'; }}
+                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = isActiveTimer || isFocused ? 'rgb(var(--sx-card))' : 'transparent'; }}
               >
                 <div onClick={(e) => e.stopPropagation()} className="flex-shrink-0">
                   <AnimatedCheck
@@ -245,20 +418,31 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
                 {/* At most three items, and only when they say something */}
                 <div className="flex items-center gap-2 flex-shrink-0 text-xs" style={{ color: 'rgb(var(--st-600))' }}>
+                  {recurrence && !isDone && (
+                    <span title={`Repeats ${recurrence}`} className="flex-shrink-0">
+                      <Repeat size={11} />
+                    </span>
+                  )}
                   {totalSubs > 0 && (
                     <span className="font-mono">{doneSubs}/{totalSubs}</span>
                   )}
-                  {!isDone && task.estimated_minutes ? (
-                    <span className="font-mono">~{task.estimated_minutes}m</span>
-                  ) : null}
-                  {onStartFocus && !isDone && (
+                  {!isDone && durationBadge && (
+                    <span className="font-mono">{durationBadge}</span>
+                  )}
+                  {handleTimerClick && !isDone && (
                     <button
-                      onClick={(e) => { e.stopPropagation(); onStartFocus(task); }}
-                      className="opacity-0 group-hover:opacity-100 transition-opacity p-0.5"
-                      style={{ color: 'rgb(var(--st-500))' }}
-                      title="Start focus timer"
+                      onClick={(e) => { e.stopPropagation(); handleTimerClick(task); }}
+                      className={`${isActiveTimer ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} transition-opacity p-0.5`}
+                      style={{ color: isActiveTimer ? 'rgb(var(--am-400))' : 'rgb(var(--st-500))' }}
+                      title={
+                        isActiveTimer
+                          ? isFocusPaused
+                            ? 'Resume timer'
+                            : 'Pause timer'
+                          : `Start timer (${task.estimated_minutes || 25}m)`
+                      }
                     >
-                      <Timer size={13} />
+                      {isActiveTimer && !isFocusPaused ? <Pause size={13} /> : <Play size={13} />}
                     </button>
                   )}
                 </div>

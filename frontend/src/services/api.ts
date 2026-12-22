@@ -1,4 +1,4 @@
-import { Task, Project, Tag, DailyQuote, Subtask, ActivityLog, DailyLogGroup, AIParseResult, AIStatus, DecomposeResult, PlannerResult, WhatNowResult, NLSearchResult, WeeklyReviewResult, ProjectSummaryResult, ChatResult, AISuggestion, DailyReflection, UserSettings, TaskDependency, FocusSession } from '../types';
+import { Task, Project, Tag, DailyQuote, Subtask, ActivityLog, DailyLogGroup, AIParseResult, AIStatus, DecomposeResult, PlannerResult, WhatNowResult, NLSearchResult, WeeklyReviewResult, ProjectSummaryResult, ChatResult, AISuggestion, UserSettings, TaskDependency, FocusSession } from '../types';
 
 const API_BASE = import.meta.env.VITE_API_URL || '/api';
 
@@ -289,25 +289,6 @@ export const api = {
     return res.json();
   },
 
-  // ─── V2: Reflections ─────────────────────
-  async getReflections(limit: number = 30): Promise<DailyReflection[]> {
-    const res = await fetch(`${API_BASE}/reflections?limit=${limit}`, { headers: getHeaders() });
-    if (!res.ok) throw new Error('Failed to fetch reflections');
-    return res.json();
-  },
-
-  async getTodayReflection(): Promise<DailyReflection | null> {
-    const res = await fetch(`${API_BASE}/reflections/today`, { headers: getHeaders() });
-    if (!res.ok) return null;
-    return res.json();
-  },
-
-  async saveReflection(content: string, mood?: string): Promise<DailyReflection> {
-    const res = await fetch(`${API_BASE}/reflections`, { method: 'POST', headers: getHeaders(), body: JSON.stringify({ content, mood }) });
-    if (!res.ok) throw new Error('Failed to save reflection');
-    return res.json();
-  },
-
   // ─── V2: Settings ────────────────────────
   async getSettings(): Promise<UserSettings> {
     const res = await fetch(`${API_BASE}/settings`, { headers: getHeaders() });
@@ -364,5 +345,19 @@ export const api = {
     const res = await fetch(`${API_BASE}/focus/sessions?limit=${limit}`, { headers: getHeaders() });
     if (!res.ok) throw new Error('Failed to fetch focus sessions');
     return res.json();
+  },
+
+  async downloadWorklogCSV(days: number = 7): Promise<void> {
+    const res = await fetch(`${API_BASE}/focus/export?days=${days}`, { headers: getHeaders() });
+    if (!res.ok) throw new Error('Failed to export worklog CSV');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nexus-worklog-${days}d.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   },
 };
