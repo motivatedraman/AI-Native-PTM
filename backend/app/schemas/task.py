@@ -20,6 +20,7 @@ class TaskBase(BaseModel):
 class TaskCreate(TaskBase):
     tag_ids: Optional[List[int]] = Field(default_factory=list)
     initial_subtasks: Optional[List[str]] = Field(default_factory=list)
+    ai_metadata: Optional[Dict[str, Any]] = None
 
 class TaskQuickAdd(BaseModel):
     raw_text: str

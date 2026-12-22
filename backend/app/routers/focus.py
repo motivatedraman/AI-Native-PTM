@@ -1,6 +1,9 @@
-from datetime import datetime
+import csv
+import io
+from datetime import datetime, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import Response
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy import desc
 
@@ -124,3 +127,38 @@ def list_focus_sessions(
         .all()
     )
     return sessions
+
+
+@router.get("/export")
+def export_focus_sessions(
+    days: int = Query(7, ge=1, le=365),
+    db: Session = Depends(get_db)
+):
+    """Export recent focus sessions as CSV for lightweight time-tracking reports."""
+    cutoff = utcnow() - timedelta(days=days)
+    sessions = (
+        db.query(FocusSession)
+        .options(selectinload(FocusSession.task))
+        .filter(FocusSession.started_at >= cutoff)
+        .order_by(desc(FocusSession.started_at))
+        .all()
+    )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["started_at", "ended_at", "task_title", "planned_minutes", "actual_minutes", "status"])
+    for s in sessions:
+        writer.writerow([
+            s.started_at.isoformat() if s.started_at else "",
+            s.ended_at.isoformat() if s.ended_at else "",
+            s.task.title if s.task else "",
+            s.planned_minutes,
+            s.actual_minutes if s.actual_minutes is not None else 0,
+            s.status,
+        ])
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="nexus-worklog-{days}d.csv"'},
+    )

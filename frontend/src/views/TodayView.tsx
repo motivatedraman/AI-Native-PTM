@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Pause, ChevronLeft, ChevronRight, Flame, ChevronDown, CalendarArrowUp, CheckCheck } from 'lucide-react';
+import { Play, Pause, ChevronLeft, ChevronRight, Flame, ChevronDown, CalendarArrowUp, CheckCheck, Repeat } from 'lucide-react';
 import { Task, Project } from '../types';
 import { currentHourNPT, todayNPT, dateStrNPT, formatDateLabel, formatDateNPT, nptWallClockToUTCISO } from '../utils/time';
 import { AnimatedCheck, TaskCompletionBurst } from '../components/TaskCompletionBurst';
@@ -52,6 +52,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const [burstTrigger, setBurstTrigger] = useState(false);
   const [celebratingTaskIds, setCelebratingTaskIds] = useState<Set<number>>(new Set());
   const [showOverdue, setShowOverdue] = useState(false);
+  const [focusedIdx, setFocusedIdx] = useState<number>(-1);
   const streak = useStreak(tasks);
   const burstTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captureRef = useRef<HTMLInputElement>(null);
@@ -141,6 +142,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   const open = dayTasks.filter(t => t.status !== 'done');
   const done = dayTasks.filter(t => t.status === 'done');
+  const orderedTasks = [...open, ...done];
   const remainingMinutes = open.reduce(
     (acc, t) => acc + Math.max(0, (t.estimated_minutes || 0) - (t.spent_minutes || 0)),
     0
@@ -161,6 +163,44 @@ export const TodayView: React.FC<TodayViewProps> = ({
     const focus = () => captureRef.current?.focus();
     window.addEventListener('nexus:focus-capture', focus);
     return () => window.removeEventListener('nexus:focus-capture', focus);
+  }, []);
+
+  /* Lightweight keyboard triage: j/ArrowDown/ArrowUp move, x complete, s start/pause, e edit */
+  const triageRef = useRef({ orderedTasks, focusedIdx, handleToggleComplete, onQuickToggleFocus, onStartFocus, onSelectTask });
+  triageRef.current = { orderedTasks, focusedIdx, handleToggleComplete, onQuickToggleFocus, onStartFocus, onSelectTask };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const { orderedTasks: list, focusedIdx: idx, handleToggleComplete: toggle, onQuickToggleFocus: quickToggle, onStartFocus: startFocus, onSelectTask: select } = triageRef.current;
+      if (e.metaKey || e.ctrlKey || e.altKey || list.length === 0) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'j' || key === 'arrowdown') {
+        e.preventDefault();
+        setFocusedIdx(prev => (prev + 1) % list.length);
+      } else if (key === 'arrowup') {
+        e.preventDefault();
+        setFocusedIdx(prev => (prev <= 0 ? list.length - 1 : prev - 1));
+      } else if (key === 'x' && idx >= 0 && list[idx]) {
+        e.preventDefault();
+        toggle(list[idx]);
+      } else if (key === 's' && idx >= 0 && list[idx]) {
+        const task = list[idx];
+        if (task.status !== 'done') {
+          e.preventDefault();
+          (quickToggle || startFocus)?.(task);
+        }
+      } else if (key === 'e' && idx >= 0 && list[idx]) {
+        e.preventDefault();
+        select(list[idx]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   return (
@@ -330,7 +370,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </p>
       ) : (
         <ul className="space-y-px">
-          {[...open, ...done].map(task => {
+          {orderedTasks.map((task, idx) => {
             const isDone = task.status === 'done';
             const isUrgent = task.priority === 'urgent' || task.priority === 'high';
             const celebrating = celebratingTaskIds.has(task.id);
@@ -338,6 +378,8 @@ export const TodayView: React.FC<TodayViewProps> = ({
             const totalSubs = task.subtasks?.length ?? 0;
             const durationBadge = formatDurationBadge(task.spent_minutes, task.estimated_minutes);
             const isActiveTimer = activeFocusTaskId === task.id;
+            const isFocused = idx === focusedIdx;
+            const recurrence = typeof task.ai_metadata?.recurrence === 'string' ? task.ai_metadata.recurrence : null;
             const handleTimerClick = onQuickToggleFocus || onStartFocus;
 
             return (
@@ -345,7 +387,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                 key={task.id}
                 className={`group flex items-center gap-3 px-3 py-2 rounded transition-colors ${celebrating ? 'celebrate' : ''}`}
                 style={{
-                  background: isActiveTimer ? 'rgb(var(--sx-card))' : 'transparent',
+                  background: isActiveTimer || isFocused ? 'rgb(var(--sx-card))' : 'transparent',
                   borderLeft: isActiveTimer
                     ? '2px solid rgb(var(--am-400))'
                     : isUrgent && !isDone
@@ -354,7 +396,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
                   opacity: isDone ? 0.5 : 1,
                 }}
                 onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'rgb(var(--sx-card))'; }}
-                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = isActiveTimer ? 'rgb(var(--sx-card))' : 'transparent'; }}
+                onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = isActiveTimer || isFocused ? 'rgb(var(--sx-card))' : 'transparent'; }}
               >
                 <div onClick={(e) => e.stopPropagation()} className="flex-shrink-0">
                   <AnimatedCheck
@@ -376,6 +418,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
                 {/* At most three items, and only when they say something */}
                 <div className="flex items-center gap-2 flex-shrink-0 text-xs" style={{ color: 'rgb(var(--st-600))' }}>
+                  {recurrence && !isDone && (
+                    <span title={`Repeats ${recurrence}`} className="flex-shrink-0">
+                      <Repeat size={11} />
+                    </span>
+                  )}
                   {totalSubs > 0 && (
                     <span className="font-mono">{doneSubs}/{totalSubs}</span>
                   )}

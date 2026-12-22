@@ -434,6 +434,40 @@ r = client.get(f"/api/tasks/{tid}")
 check("task survives project deletion (project_id nulled or kept)",
       r.status_code == 200, f"got {r.status_code}")
 
+# ---------------------------------------------------------------- Recurring tasks & Worklog export
+section("Recurring tasks")
+r = client.post("/api/tasks", json={
+    "title": "Daily standup check",
+    "status": "planned",
+    "priority": "medium",
+    "estimated_minutes": 15,
+    "due_date": "2026-12-22T03:15:00Z",
+    "ai_metadata": {"recurrence": "daily"},
+})
+check("create recurring task -> 201", r.status_code == 201, f"got {r.status_code}: {r.text[:200]}")
+rec_task = r.json()
+r = client.post(f"/api/tasks/{rec_task['id']}/complete")
+check("complete recurring task -> 200", r.status_code == 200 and r.json()["status"] == "done", r.text[:200])
+r = client.get("/api/tasks?search=Daily%20standup%20check")
+matching = [t for t in r.json() if t["id"] != rec_task["id"] and t["status"] == "planned"]
+check("next recurring occurrence spawned", len(matching) == 1, f"found {len(matching)} planned copies")
+if matching:
+    next_due = matching[0].get("due_date") or ""
+    check("next daily occurrence due tomorrow", next_due.startswith("2026-12-23"), f"got {next_due!r}")
+    client.delete(f"/api/tasks/{matching[0]['id']}")
+client.delete(f"/api/tasks/{rec_task['id']}")
+
+section("Focus worklog CSV export")
+r = client.post("/api/focus/sessions", json={"planned_minutes": 25})
+check("create focus session for export -> 201", r.status_code == 201, f"got {r.status_code}")
+if r.status_code == 201:
+    fs_id = r.json()["id"]
+    client.patch(f"/api/focus/sessions/{fs_id}", json={"actual_minutes": 20, "status": "completed"})
+r = client.get("/api/focus/export?days=7")
+check("export CSV -> 200", r.status_code == 200, f"got {r.status_code}")
+check("export CSV content-type is text/csv", "text/csv" in r.headers.get("content-type", ""), r.headers.get("content-type", ""))
+check("export CSV has header row", r.text.startswith("started_at,ended_at,task_title,planned_minutes,actual_minutes,status"), r.text[:120])
+
 # ---------------------------------------------------------------- CORS
 section("CORS")
 r = client.options("/api/tasks", headers={
