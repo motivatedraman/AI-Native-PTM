@@ -10,6 +10,7 @@ import { AIAssistantPanel } from './components/AIAssistantPanel';
 import { FocusModeOverlay } from './components/FocusModeOverlay';
 import { StartFocusModal } from './components/StartFocusModal';
 import { ProjectsModal } from './components/ProjectsModal';
+import { FinishDayModal } from './components/FinishDayModal';
 import { TodayView } from './views/TodayView';
 import { InboxView } from './views/InboxView';
 import { KanbanView } from './views/KanbanView';
@@ -21,7 +22,7 @@ import { Task, Project, Tag, ActiveView, AIStatus, FocusFinishedResult, FocusSes
 import { api } from './services/api';
 import { Menu } from 'lucide-react';
 import { useStreak } from './utils/useStreak';
-import { todayNPT, dateStrNPT } from './utils/time';
+import { todayNPT, dateStrNPT, nptWallClockToUTCISO } from './utils/time';
 import { useFocusTimer } from './hooks/useFocusTimer';
 
 
@@ -46,9 +47,11 @@ export const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isProjectsOpen, setIsProjectsOpen] = useState(false);
+  const [isFinishDayOpen, setIsFinishDayOpen] = useState(false);
 
   // Focus Timer
   const [focusTargetTask, setFocusTargetTask] = useState<Task | null>(null);
+  const [isFocusMinimized, setIsFocusMinimized] = useState(true);
   const focusActiveRef = useRef(false);
 
   // Computed streak from completed tasks
@@ -84,7 +87,26 @@ export const App: React.FC = () => {
     },
     onFinished: handleFocusFinished,
   });
-  useEffect(() => { focusActiveRef.current = focus.isActive; }, [focus.isActive]);
+  useEffect(() => { focusActiveRef.current = focus.isActive && !isFocusMinimized; }, [focus.isActive, isFocusMinimized]);
+
+  const handleQuickToggleFocus = (task: Task) => {
+    if (focus.session?.taskId === task.id) {
+      if (focus.phase === 'paused') focus.resume();
+      else if (focus.phase === 'running') focus.pause();
+      else if (focus.phase === 'break') focus.skipBreak();
+      return;
+    }
+    setIsFocusMinimized(true);
+    focus.start(task.id, task.title, task.estimated_minutes || 25);
+  };
+
+  const handleMoveToDate = async (taskIds: number[], dueDateIso: string) => {
+    await Promise.all(
+      taskIds.map(id =>
+        api.updateTask(id, { due_date: dueDateIso, status: 'planned' }).then(handleTaskUpdated).catch(console.error)
+      )
+    );
+  };
 
   // Check auth session
   useEffect(() => {
@@ -432,6 +454,11 @@ export const App: React.FC = () => {
                 onTaskCreated={handleTaskCreated}
                 onOpenPlanDay={() => setIsPlanDayOpen(true)}
                 onStartFocus={setFocusTargetTask}
+                activeFocusTaskId={focus.session?.taskId ?? null}
+                isFocusPaused={focus.phase === 'paused'}
+                onQuickToggleFocus={handleQuickToggleFocus}
+                onMoveToToday={(ids) => handleMoveToDate(ids, nptWallClockToUTCISO(todayNPT(), '09', '00'))}
+                onOpenFinishDay={() => setIsFinishDayOpen(true)}
               />
             )}
 
@@ -521,7 +548,10 @@ export const App: React.FC = () => {
         onStart={(minutes) => {
           const target = focusTargetTask;
           setFocusTargetTask(null);
-          if (target) focus.start(target.id, target.title, minutes);
+          if (target) {
+            setIsFocusMinimized(false);
+            focus.start(target.id, target.title, minutes);
+          }
         }}
       />
 
@@ -546,6 +576,13 @@ export const App: React.FC = () => {
         onProjectDeleted={handleProjectDeleted}
       />
 
+      <FinishDayModal
+        isOpen={isFinishDayOpen}
+        onClose={() => setIsFinishDayOpen(false)}
+        tasks={tasks}
+        onMoveToTomorrow={handleMoveToDate}
+      />
+
       {/* V2: Plan My Day Modal ('P' shortcut) */}
       <PlanMyDayModal
         isOpen={isPlanDayOpen}
@@ -567,8 +604,12 @@ export const App: React.FC = () => {
         onStartTask={handleStartTask}
       />
 
-      {/* Focus Mode fullscreen clock, covers everything while a session runs */}
-      <FocusModeOverlay focus={focus} />
+      {/* Focus Mode clock: fullscreen or minimized corner bar */}
+      <FocusModeOverlay
+        focus={focus}
+        minimized={isFocusMinimized}
+        onToggleMinimize={() => setIsFocusMinimized(v => !v)}
+      />
 
     </div>
   );
