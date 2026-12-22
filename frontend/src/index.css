@@ -66,6 +66,8 @@
   --font-display: 'Geist', 'Inter Tight', ui-sans-serif, system-ui, sans-serif;
   --font-sans: 'Inter Tight', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', monospace;
+  --font-np: 'Noto Sans Devanagari', 'Noto Sans Devanagari UI', 'Nirmala UI',
+    'Mangal', 'Kohinoor Devanagari', 'Lohit Devanagari', sans-serif;
 
 
   /* Radius scale, tightened. Tailwind's defaults ramp to 16px at 2xl and

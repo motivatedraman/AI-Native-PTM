@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from backend.app.database import engine, Base, SessionLocal
 from backend.app.models import (
     Project, Tag, Subtask, ActivityLog, Task,
-    TaskDependency, DailyReflection, UserSettings, AISuggestion
+    TaskDependency, UserSettings, FocusSession
 )
 
 

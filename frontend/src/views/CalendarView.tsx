@@ -349,15 +349,24 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   </button>
                 </div>
 
-                {selectedHolidays.length > 0 && (
-                  <ul className="space-y-1">
-                    {selectedHolidays.map(h => (
-                      <li key={h.name} className="text-xs" style={{ color: 'rgb(var(--st-500))' }}>
-                        <span style={{ color: h.type === 'public' ? 'var(--rose)' : 'rgb(var(--st-600))' }}>
-                          {h.name}
-                        </span>
-                        {h.provisional && <span className="ml-1.5 opacity-60">(unconfirmed)</span>}
-                      </li>
+                  {selectedHolidays.length > 0 && (
+                    <ul className="space-y-1">
+                      {selectedHolidays.map(h => (
+                        <li key={h.name} className="text-xs" style={{ color: 'rgb(var(--st-500))' }}>
+                          <span style={{ color: h.type === 'public' ? 'var(--rose)' : 'rgb(var(--st-600))' }}>
+                            {h.name}
+                          </span>
+                          {h.name_np && (
+                            <span
+                              className="ml-1.5 opacity-80"
+                              style={{ fontFamily: 'var(--font-np)' }}
+                              lang="ne"
+                            >
+                              {h.name_np}
+                            </span>
+                          )}
+                          {h.provisional && <span className="ml-1.5 opacity-60">(unconfirmed)</span>}
+                        </li>
                     ))}
                   </ul>
                 )}

@@ -26,7 +26,6 @@ from backend.app.routers import (
     auth_router
 )
 from backend.app.routers.settings import router as settings_router
-from backend.app.routers.reflections import router as reflections_router
 from backend.app.routers.dependencies import router as dependencies_router
 from backend.app.routers.focus import router as focus_router
 from backend.app.routers.quote import router as quote_router
@@ -40,7 +39,7 @@ app = FastAPI(
 # CORS Middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origin_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -79,7 +78,6 @@ app.include_router(tags_router, dependencies=[Depends(get_current_user)])
 app.include_router(activity_router, dependencies=[Depends(get_current_user)])
 app.include_router(ai_router, dependencies=[Depends(get_current_user)])
 app.include_router(settings_router, dependencies=[Depends(get_current_user)])
-app.include_router(reflections_router, dependencies=[Depends(get_current_user)])
 app.include_router(dependencies_router, dependencies=[Depends(get_current_user)])
 app.include_router(focus_router, dependencies=[Depends(get_current_user)])
 app.include_router(quote_router, dependencies=[Depends(get_current_user)])
@@ -87,11 +85,10 @@ app.include_router(quote_router, dependencies=[Depends(get_current_user)])
 @app.on_event("startup")
 def create_tables():
     """Auto-create tables on first run and ensure missing columns exist."""
-    # Import all models so Base.metadata knows about them
+    # Import all active models so Base.metadata knows about them
     from backend.app.models import (
         Project, Tag, Subtask, ActivityLog, Task,
-        TaskDependency, DailyReflection, UserSettings, AISuggestion,
-        FocusSession
+        TaskDependency, UserSettings, FocusSession
     )
     Base.metadata.create_all(bind=engine)
 

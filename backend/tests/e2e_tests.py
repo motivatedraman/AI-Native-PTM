@@ -355,21 +355,6 @@ check("daily-log past date has no today's tasks", not any(t["id"] == tid for t i
 r = client.get("/api/daily-log?target_date=garbage")
 check("daily-log invalid date falls back gracefully", r.status_code == 200, f"got {r.status_code}")
 
-# ---------------------------------------------------------------- Reflections
-section("Daily reflections")
-today_server = datetime.now(NPT).date()  # app convention is NPT; server-local may differ (see report)
-r = client.post("/api/reflections", json={"content": "Solid progress on E2E tests", "mood": "productive"})
-check("save reflection -> 200", r.status_code == 200, f"got {r.status_code}: {r.text[:200]}")
-refl = r.json()
-r2 = client.post("/api/reflections", json={"content": "Updated reflection", "mood": "focused"})
-check("second save updates same day (no duplicate)", r2.json().get("id") == refl.get("id"),
-      f"ids {refl.get('id')} vs {r2.json().get('id')}")
-r = client.get("/api/reflections/today")
-check("GET today returns saved reflection", r.status_code == 200 and r.json() and r.json().get("content") == "Updated reflection",
-      r.text[:200])
-r = client.get("/api/reflections")
-check("reflection list contains entry", any(x["id"] == refl.get("id") for x in r.json()), r.text[:200])
-
 # ---------------------------------------------------------------- Settings
 section("Settings")
 r = client.get("/api/settings")

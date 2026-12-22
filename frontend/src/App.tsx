@@ -136,10 +136,6 @@ export const App: React.FC = () => {
       setProjects(projectsRes);
       setTags(tagsRes);
       if (aiStatusRes) setAiStatus(aiStatusRes);
-      // Projects and tags can be created outside the app (directly in the
-      // Neon console, or by another session), so they are re-fetched when
-      // this tab regains focus rather than being frozen at login.
-      refreshReferenceData();
       // Background enhancement: a failed quote must never block the page.
       api.getQuote().then(setQuote).catch(() => setQuote(null));
     } catch (err) {
