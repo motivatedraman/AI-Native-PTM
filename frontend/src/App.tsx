@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
-import { ThemeToggle } from './components/ThemeToggle';
+import { TopBar } from './components/TopBar';
 import { LoginScreen } from './components/LoginScreen';
 import { QuickCaptureModal } from './components/QuickCaptureModal';
 import { TaskDetailModal } from './components/TaskDetailModal';
@@ -18,10 +18,9 @@ import { DailyLogView } from './views/DailyLogView';
 import { WeeklyReviewView } from './views/WeeklyReviewView';
 import { ManualView } from './views/ManualView';
 import { CalendarView } from './views/CalendarView';
+import { ProjectView } from './views/ProjectView';
 import { Task, Project, ActiveView, AIStatus, FocusFinishedResult, FocusSession, DailyQuote } from './types';
 import { api } from './services/api';
-import { Menu } from 'lucide-react';
-import { useStreak } from './utils/useStreak';
 import { todayNPT, dateStrNPT, nptWallClockToUTCISO } from './utils/time';
 import { useFocusTimer } from './hooks/useFocusTimer';
 
@@ -47,14 +46,12 @@ export const App: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isProjectsOpen, setIsProjectsOpen] = useState(false);
   const [isFinishDayOpen, setIsFinishDayOpen] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
 
   // Focus Timer
   const [focusTargetTask, setFocusTargetTask] = useState<Task | null>(null);
   const [isFocusMinimized, setIsFocusMinimized] = useState(true);
   const focusActiveRef = useRef(false);
-
-  // Computed streak from completed tasks
-  const streak = useStreak(tasks);
 
   const handleFocusFinished = async (result: FocusFinishedResult) => {
     if (result.sessionId) {
@@ -324,6 +321,15 @@ export const App: React.FC = () => {
     // side, so the local task objects are now describing a project that
     // no longer exists. Refresh rather than patch them one by one.
     loadTasksOnly();
+    if (selectedProjectId === projectId) {
+      setSelectedProjectId(null);
+      setActiveView('today');
+    }
+  };
+
+  const handleSelectProject = (projectId: number) => {
+    setSelectedProjectId(projectId);
+    setActiveView('project');
   };
 
   const handleTaskDeleted = (taskId: number) => {
@@ -383,50 +389,52 @@ export const App: React.FC = () => {
     today: tasks.filter(t => t.status !== 'done' && dateStrNPT(t.due_date) === todayStr).length,
     inbox: tasks.filter(t => t.status === 'inbox').length,
   };
+  const projectCounts = tasks.reduce<Record<number, number>>((acc, task) => {
+    if (task.project_id && task.status !== 'done') {
+      acc[task.project_id] = (acc[task.project_id] ?? 0) + 1;
+    }
+    return acc;
+  }, {});
+  const activeProject = projects.find(p => p.id === selectedProjectId) ?? null;
+  const focusCandidate =
+    (selectedTask && selectedTask.status !== 'done' ? selectedTask : null) ??
+    tasks.find(t => t.status === 'doing') ??
+    tasks.find(t => t.status !== 'done' && dateStrNPT(t.due_date) === todayStr) ??
+    tasks.find(t => t.status !== 'done') ??
+    null;
 
   return (
     <div className="flex h-screen w-screen overflow-hidden select-none" style={{ background: 'rgb(var(--sx-bg))', color: 'rgb(var(--st-200))' }}>
-      
-      {/* Collapsible Minimal Sidebar */}
       <Sidebar
         activeView={activeView}
         setActiveView={setActiveView}
         isCollapsed={isSidebarCollapsed}
         setIsCollapsed={setIsSidebarCollapsed}
-        onOpenQuickAdd={() => setIsQuickAddOpen(true)}
-        aiStatus={aiStatus}
-        currentUser={currentUser}
-        onLogout={handleLogout}
         taskCounts={taskCounts}
-        streak={streak}
+        projects={projects}
+        projectCounts={projectCounts}
+        activeProjectId={selectedProjectId}
+        onSelectProject={handleSelectProject}
+        onOpenProjects={() => setIsProjectsOpen(true)}
         isMobileOpen={isMobileMenuOpen}
         onMobileClose={() => setIsMobileMenuOpen(false)}
       />
 
-      {/* Main View Area */}
-      <main className="flex-1 flex flex-col h-screen overflow-y-auto p-4 lg:p-6" style={{ background: 'rgb(var(--sx-bg))' }}>
-        {/* Desktop top bar, theme toggle, top right */}
-        <div className="hidden lg:flex items-center justify-end mb-2">
-          <ThemeToggle />
-        </div>
+      <div className="flex-1 flex flex-col min-w-0 h-screen">
+        <TopBar
+          onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
+          onOpenCapture={() => setIsQuickAddOpen(true)}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+          focus={focus}
+          onExpandFocus={() => setIsFocusMinimized(false)}
+          onStartFocus={() => focusCandidate && setFocusTargetTask(focusCandidate)}
+          canStartFocus={focusCandidate !== null}
+          currentUser={currentUser}
+          aiStatus={aiStatus}
+          onLogout={handleLogout}
+        />
 
-        {/* Mobile header with hamburger */}
-        <div className="flex items-center justify-between pb-3 mb-2 lg:hidden" style={{ borderBottom: '1px solid rgb(var(--sx-border-2))' }}>
-          <button
-            onClick={() => setIsMobileMenuOpen(true)}
-            className="p-2 rounded-xl transition-colors"
-            style={{ color: 'rgb(var(--st-500))' }}
-          >
-            <Menu size={22} />
-          </button>
-          <div className="flex items-center space-x-2">
-            <div className="w-6 h-6 rounded-lg bg-amber-600/30 border border-amber-500/40 flex items-center justify-center text-amber-400 font-bold text-xs">
-              ✦
-            </div>
-            <span className="font-semibold text-sm text-stone-100">Nexus OS</span>
-          </div>
-          <ThemeToggle />
-        </div>
+        <main className="flex-1 min-h-0 overflow-y-auto p-4 lg:p-6" style={{ background: 'rgb(var(--sx-bg))' }}>
         {isLoading && tasks.length === 0 ? (
           <div className="flex-1 flex items-center justify-center text-xs font-mono" style={{ color: 'rgb(var(--st-600))' }}>
             Syncing workspace data...
@@ -529,6 +537,22 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {activeView === 'project' && activeProject && (
+              <ProjectView
+                project={activeProject}
+                tasks={tasks}
+                onSelectTask={handleSelectTask}
+                onToggleComplete={handleToggleComplete}
+                onOpenProjects={() => setIsProjectsOpen(true)}
+              />
+            )}
+
+            {activeView === 'project' && !activeProject && (
+              <p className="text-sm" style={{ color: 'rgb(var(--st-500))' }}>
+                This project no longer exists.
+              </p>
+            )}
+
             {activeView === 'manual' && (
               <ManualView
                 tasks={tasks}
@@ -541,7 +565,8 @@ export const App: React.FC = () => {
             )}
           </>
         )}
-      </main>
+        </main>
+      </div>
 
       {/* Quick Task Capture Modal ('N' shortcut) */}
       <QuickCaptureModal

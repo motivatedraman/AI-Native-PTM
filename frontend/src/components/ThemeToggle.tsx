@@ -12,7 +12,7 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({ className = '' }) => {
   return (
     <button
       onClick={() => setTheme(toggleTheme())}
-      className={`p-2 rounded-xl transition-all ${className}`}
+      className={`p-1.5 rounded-md transition-all ${className}`}
       style={{
         background: 'rgb(var(--sx-card))',
         border: '1px solid rgb(var(--sx-border-2))',

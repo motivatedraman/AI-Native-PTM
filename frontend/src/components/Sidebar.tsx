@@ -1,33 +1,31 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Calendar,
   Inbox,
   Kanban,
   Clock,
-  Sparkles,
   ChevronLeft,
+  ChevronDown,
   Plus,
-  LogOut,
   X,
   CalendarDays,
 } from 'lucide-react';
-import { ActiveView, AIStatus } from '../types';
-import { StreakBadge } from './TaskCompletionBurst';
+import { ActiveView, Project } from '../types';
 
 interface SidebarProps {
   activeView: ActiveView;
   setActiveView: (view: ActiveView) => void;
   isCollapsed: boolean;
   setIsCollapsed: (collapsed: boolean) => void;
-  onOpenQuickAdd: () => void;
-  aiStatus: AIStatus | null;
-  currentUser: string | null;
-  onLogout: () => void;
   taskCounts: {
     today: number;
     inbox: number;
   };
-  streak?: number;
+  projects: Project[];
+  projectCounts: Record<number, number>;
+  activeProjectId: number | null;
+  onSelectProject: (projectId: number) => void;
+  onOpenProjects: () => void;
   isMobileOpen?: boolean;
   onMobileClose?: () => void;
 }
@@ -37,15 +35,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setActiveView,
   isCollapsed,
   setIsCollapsed,
-  onOpenQuickAdd,
-  aiStatus,
-  currentUser,
-  onLogout,
   taskCounts,
-  streak = 0,
+  projects,
+  projectCounts,
+  activeProjectId,
+  onSelectProject,
+  onOpenProjects,
   isMobileOpen = false,
   onMobileClose,
 }) => {
+  const [projectsExpanded, setProjectsExpanded] = useState(true);
+
   const navItems = [
     { id: 'today', label: 'Today', icon: Calendar, badge: taskCounts.today },
     { id: 'inbox', label: 'Inbox', icon: Inbox, badge: taskCounts.inbox },
@@ -59,9 +59,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onMobileClose?.();
   };
 
+  const handleProjectClick = (projectId: number) => {
+    onSelectProject(projectId);
+    onMobileClose?.();
+  };
+
   return (
     <>
-      {/* Mobile backdrop */}
       {isMobileOpen && (
         <div
           className="fixed inset-0 bg-black/70 backdrop-blur-sm z-40 lg:hidden"
@@ -69,118 +73,77 @@ export const Sidebar: React.FC<SidebarProps> = ({
         />
       )}
 
-      {/* Sidebar */}
       <aside
         className={`
-          fixed lg:relative inset-y-0 left-0 z-50
-          flex flex-col justify-between
-          border-r bg-[rgb(var(--sx-bg))]
-          transition-all duration-300 select-none
-          ${isCollapsed ? 'w-16' : 'w-64'}
+          fixed lg:relative inset-y-0 left-0 z-50 lg:z-auto
+          flex flex-col lg:flex-shrink-0
+          border-r transition-all duration-200 select-none
+          ${isCollapsed ? 'w-16' : 'w-60'}
           h-screen
           ${isMobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
         `}
-        style={{ borderColor: 'rgb(var(--sx-border-2))' }}
+        style={{ background: 'rgb(var(--sx-surface))', borderColor: 'rgb(var(--sx-border))' }}
       >
-        {/* Mobile close button */}
         {isMobileOpen && (
           <button
             onClick={onMobileClose}
-            className="absolute top-4 right-4 p-1.5 rounded-md text-stone-400 hover:text-stone-200 transition-colors z-10 lg:hidden"
+            className="absolute top-3 right-3 p-1.5 rounded-md text-stone-400 hover:text-stone-200 transition-colors z-10 lg:hidden"
             style={{ background: 'rgb(var(--sx-card))' }}
+            aria-label="Close navigation"
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         )}
 
-        {/* Top Header */}
-        <div>
-          <div
-            className={`flex items-center p-4 ${isCollapsed ? 'justify-center' : 'justify-between'}`}
-            style={{ borderBottom: '1px solid rgb(var(--sx-border-2))' }}
-          >
-            {isCollapsed ? (
-              /* Collapsed: logo only, click to expand */
-              <button
-                onClick={() => setIsCollapsed(false)}
-                className="w-8 h-8 rounded-xl flex items-center justify-center text-white font-bold text-sm flex-shrink-0 cursor-pointer hover:scale-105 transition-transform"
-                style={{
-                  background: 'linear-gradient(135deg, rgb(var(--am-600)), var(--brand-deep))',
-                  boxShadow: '0 0 16px rgba(171, 118, 49, 0.4)',
-                }}
-                title="Expand sidebar"
-              >
-                ✦
-              </button>
-            ) : (
-              <>
-                <div className="flex items-center space-x-2.5">
-                  {/* Logo */}
-                  <div
-                    className="w-8 h-8 rounded-xl flex items-center justify-center text-white font-bold text-sm flex-shrink-0"
-                    style={{
-                      background: 'linear-gradient(135deg, rgb(var(--am-600)), var(--brand-deep))',
-                      boxShadow: '0 0 16px rgba(171, 118, 49, 0.4)',
-                    }}
-                  >
-                    ✦
-                  </div>
-                  <div>
-                    <span className="font-bold text-sm tracking-tight text-stone-100">Nexus OS</span>
-                    {streak > 0 && (
-                      <div className="mt-0.5">
-                        <StreakBadge streak={streak} compact />
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <button
-                  onClick={() => setIsCollapsed(true)}
-                  className="p-1.5 rounded-md text-stone-500 hover:text-stone-200 transition-colors hidden lg:block"
-                  style={{ background: 'transparent' }}
-                  title="Collapse sidebar"
-                >
-                  <ChevronLeft size={16} />
-                </button>
-              </>
-            )}
-          </div>
-
-          {/* One primary action. Search stays on /, a second
-              stacked button competed with the nav for the same attention. */}
-          <div className="p-3">
+        {/* Brand row, aligned with the top bar */}
+        <div
+          className={`flex-shrink-0 flex items-center h-12 px-3 ${isCollapsed ? 'justify-center' : 'justify-between'}`}
+          style={{ borderBottom: '1px solid rgb(var(--sx-border))' }}
+        >
+          {isCollapsed ? (
             <button
-              onClick={onOpenQuickAdd}
-              className={`w-full flex items-center py-2 px-3 rounded-lg text-sm font-medium transition-colors ${
-                isCollapsed ? 'justify-center' : 'space-x-3'
-              }`}
+              onClick={() => setIsCollapsed(false)}
+              className="w-8 h-8 rounded-md flex items-center justify-center text-sm font-bold cursor-pointer transition-colors hover:bg-[rgb(var(--sx-raised))]"
               style={{
-                background: 'rgb(var(--sx-card))',
+                background: 'rgb(var(--sx-raised))',
                 border: '1px solid rgb(var(--sx-border-2))',
-                color: 'rgb(var(--st-300))',
+                color: 'rgb(var(--accent-text))',
               }}
-              onMouseEnter={e => {
-                (e.currentTarget as HTMLElement).style.borderColor = 'rgb(var(--sx-border-3))';
-                (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-100))';
-              }}
-              onMouseLeave={e => {
-                (e.currentTarget as HTMLElement).style.borderColor = 'rgb(var(--sx-border-2))';
-                (e.currentTarget as HTMLElement).style.color = 'rgb(var(--st-300))';
-              }}
-              title="Capture task (N)"
+              title="Expand sidebar"
             >
-              <Plus size={16} className="text-stone-500 flex-shrink-0" />
-              {!isCollapsed && (
-                <>
-                  <span className="flex-1 text-left">Capture</span>
-                  <span className="kbd-badge text-[10px]">N</span>
-                </>
-              )}
+              ✦
             </button>
-          </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className="w-7 h-7 rounded-md flex items-center justify-center text-xs font-bold flex-shrink-0"
+                  style={{
+                    background: 'rgb(var(--sx-raised))',
+                    border: '1px solid rgb(var(--sx-border-2))',
+                    color: 'rgb(var(--accent-text))',
+                  }}
+                >
+                  ✦
+                </div>
+                <span className="font-semibold text-sm tracking-tight text-stone-100 truncate">
+                  Nexus OS
+                </span>
+              </div>
+              <button
+                onClick={() => setIsCollapsed(true)}
+                className="p-1.5 rounded-md text-stone-500 hover:text-stone-200 hover:bg-[rgb(var(--sx-card))] transition-colors hidden lg:block"
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+              >
+                <ChevronLeft size={15} />
+              </button>
+            </>
+          )}
+        </div>
 
-          {/* Navigation list */}
-          <nav className="px-2 py-1 space-y-0.5">
+        <div className="flex-1 min-h-0 overflow-y-auto pb-3">
+          <nav className="px-2 py-2 space-y-0.5">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive =
@@ -190,47 +153,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={item.id}
                   onClick={() => handleNavClick(item.id)}
-                  className={`w-full flex items-center py-2.5 rounded-xl text-sm font-medium transition-all duration-200 relative ${
-                    isCollapsed ? 'justify-center' : 'space-x-3 px-3'
+                  className={`w-full flex items-center h-8 rounded-md text-sm transition-colors ${
+                    isCollapsed ? 'justify-center' : 'gap-2.5 px-2.5'
                   } ${
                     isActive
-                      ? 'text-amber-300 font-semibold'
-                      : 'text-stone-500 hover:text-stone-200'
+                      ? 'bg-[rgb(var(--sx-raised))] text-stone-100 font-medium'
+                      : 'text-stone-400 hover:bg-[rgb(var(--sx-card))] hover:text-stone-200'
                   }`}
-                  style={
-                    isActive
-                      ? {
-                          background: 'linear-gradient(90deg, rgba(171, 118, 49, 0.18), rgba(171, 118, 49, 0.06))',
-                          borderLeft: '2px solid rgb(var(--am-600))',
-                          boxShadow: 'inset 0 0 20px rgba(171, 118, 49, 0.04)',
-                        }
-                      : {}
-                  }
-                  onMouseEnter={e => {
-                    if (!isActive) {
-                      (e.currentTarget as HTMLElement).style.background = 'rgb(var(--sx-card))';
-                    }
-                  }}
-                  onMouseLeave={e => {
-                    if (!isActive) {
-                      (e.currentTarget as HTMLElement).style.background = '';
-                    }
-                  }}
                   title={isCollapsed ? item.label : undefined}
                 >
                   <Icon
-                    size={17}
-                    className={isActive ? 'text-amber-400' : 'text-stone-500'}
+                    size={15}
+                    className="flex-shrink-0"
+                    style={{ color: isActive ? 'rgb(var(--accent-text))' : undefined }}
                   />
-                  {!isCollapsed && (
-                    <span className="flex-1 text-left">{item.label}</span>
-                  )}
+                  {!isCollapsed && <span className="flex-1 text-left">{item.label}</span>}
                   {!isCollapsed && item.badge !== undefined && item.badge > 0 && (
                     <span
-                      className="px-2 py-0.5 text-xs rounded-full font-mono font-medium"
+                      className="px-1.5 py-0.5 text-[10px] rounded font-mono"
                       style={{
-                        background: isActive ? 'rgba(171, 118, 49, 0.25)' : 'rgb(var(--sx-hover))',
-                        color: isActive ? 'rgb(var(--am-400))' : 'rgb(var(--st-500))',
+                        background: 'rgb(var(--sx-chip))',
+                        color: 'rgb(var(--st-400))',
                       }}
                     >
                       {item.badge}
@@ -240,69 +183,84 @@ export const Sidebar: React.FC<SidebarProps> = ({
               );
             })}
           </nav>
-        </div>
 
-        {/* Bottom User & AI Status */}
-        <div className={`space-y-2 ${isCollapsed ? 'px-1.5 py-3' : 'p-3'}`} style={{ borderTop: '1px solid rgb(var(--sx-border-2))' }}>
-          {/* User Card */}
-          <div
-            className={`flex items-center rounded-xl text-sm ${isCollapsed ? 'justify-center p-1.5' : 'justify-between p-2.5'}`}
-            style={{ background: 'rgb(var(--sx-surface))', border: '1px solid rgb(var(--sx-border-2))' }}
-          >
-            <div className="flex items-center space-x-2.5 truncate">
-              <div
-                className="w-7 h-7 rounded-full flex items-center justify-center text-white font-bold text-xs flex-shrink-0"
-                style={{
-                  background: 'linear-gradient(135deg, rgb(var(--am-600)), var(--brand-deep))',
-                }}
-              >
-                {currentUser ? currentUser[0].toUpperCase() : 'U'}
+          {/* Projects are direct navigation, not hidden behind a modal */}
+          <div className="px-2 mt-2">
+            {isCollapsed ? (
+              <div className="my-2 mx-2" style={{ borderTop: '1px solid rgb(var(--sx-border))' }} />
+            ) : (
+              <div className="flex items-center justify-between pl-2.5 pr-1 py-1">
+                <button
+                  onClick={() => setProjectsExpanded(v => !v)}
+                  className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider transition-colors hover:text-stone-300"
+                  style={{ color: 'rgb(var(--st-600))' }}
+                >
+                  <ChevronDown
+                    size={12}
+                    className={`transition-transform ${projectsExpanded ? 'rotate-0' : '-rotate-90'}`}
+                  />
+                  Projects
+                </button>
+                <button
+                  onClick={onOpenProjects}
+                  className="p-1 rounded text-stone-500 hover:text-stone-200 hover:bg-[rgb(var(--sx-card))] transition-colors"
+                  title="Create or manage projects"
+                  aria-label="Create or manage projects"
+                >
+                  <Plus size={13} />
+                </button>
               </div>
-              {!isCollapsed && (
-                <span className="text-stone-200 font-medium truncate text-sm">
-                  {currentUser || 'Raman'}
-                </span>
-              )}
-            </div>
-            {!isCollapsed && (
-              <button
-                onClick={onLogout}
-                className="p-1 rounded text-stone-600 hover:text-rose-400 transition-colors"
-                title="Logout"
-              >
-                <LogOut size={14} />
-              </button>
             )}
-          </div>
 
-          {/* AI Engine Status */}
-          <div
-            className={`flex items-center space-x-2.5 rounded-xl text-sm ${isCollapsed ? 'justify-center p-1.5' : 'p-2.5'}`}
-            style={{ background: 'rgb(var(--sx-surface))', border: '1px solid rgb(var(--sx-border-2))' }}
-            title={aiStatus?.message || 'AI Engine'}
-          >
-            <div className="relative">
-              <Sparkles size={14} className="text-amber-400" />
-              <div
-                className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full"
-                style={{
-                  background: 'var(--success)',
-                  boxShadow: '0 0 6px var(--success)',
-                  animation: 'pulse 2s ease-in-out infinite',
-                }}
-              />
-            </div>
-            {!isCollapsed && (
-              <div className="flex-1 overflow-hidden">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-stone-300">
-                    {aiStatus?.provider ? aiStatus.provider.toUpperCase() : 'AI'}
-                  </span>
-                  <span className="text-[10px] text-emerald-400 font-mono">ACTIVE</span>
-                </div>
-                <p className="text-[11px] text-stone-500 truncate">
-                  {aiStatus?.is_configured ? aiStatus.model : 'Nexus Core'}
-                </p>
+            {(projectsExpanded || isCollapsed) && (
+              <div className="space-y-0.5">
+                {projects.length === 0 && !isCollapsed && (
+                  <button
+                    onClick={onOpenProjects}
+                    className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-stone-500 hover:text-stone-300 hover:bg-[rgb(var(--sx-card))] transition-colors"
+                  >
+                    No projects yet
+                  </button>
+                )}
+                {projects.map((project) => {
+                  const isActive = activeView === 'project' && activeProjectId === project.id;
+                  const count = projectCounts[project.id] ?? 0;
+                  return (
+                    <button
+                      key={project.id}
+                      onClick={() => handleProjectClick(project.id)}
+                      className={`w-full flex items-center h-8 rounded-md text-sm transition-colors ${
+                        isCollapsed ? 'justify-center' : 'gap-2.5 px-2.5'
+                      } ${
+                        isActive
+                          ? 'bg-[rgb(var(--sx-raised))] text-stone-100 font-medium'
+                          : 'text-stone-400 hover:bg-[rgb(var(--sx-card))] hover:text-stone-200'
+                      }`}
+                      title={isCollapsed ? project.name : undefined}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full flex-shrink-0"
+                        style={{ background: project.color || '#6366f1' }}
+                      />
+                      {!isCollapsed && (
+                        <>
+                          <span className="flex-1 text-left truncate">{project.name}</span>
+                          {count > 0 && (
+                            <span
+                              className="px-1.5 py-0.5 text-[10px] rounded font-mono"
+                              style={{
+                                background: 'rgb(var(--sx-chip))',
+                                color: 'rgb(var(--st-400))',
+                              }}
+                            >
+                              {count}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
