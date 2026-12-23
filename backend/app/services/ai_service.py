@@ -795,20 +795,11 @@ Rules:
     def _heuristic_plan(self, tasks: List[Dict], daily_chunks: List[Dict], current_time: str, total_needed: int, total_available: int) -> AIPlannerResponse:
         items: List[AIPlannerItem] = []
 
-        if not daily_chunks:
-            daily_chunks = [{
-                "start": "06:00",
-                "end": "22:00",
-                "duration_minutes": 960,
-                "start_mins": 360,
-                "end_mins": 1320
-            }]
-
         try:
             curr_h, curr_m = map(int, current_time.split(":"))
             current_mins = curr_h * 60 + curr_m
         except Exception:
-            current_mins = daily_chunks[0].get("start_mins", 360)
+            current_mins = daily_chunks[0].get("start_mins", 360) if daily_chunks else 0
 
         # Queue of tasks with remaining minutes
         task_queue = []
@@ -895,8 +886,10 @@ Rules:
         overflow = len(task_queue) > 0 and sum(t["rem_minutes"] for t in task_queue) > 0
         overflow_msg = None
         if overflow:
-            rem_work = sum(t["rem_minutes"] for t in task_queue)
-            overflow_msg = f"You have {total_available // 60}h {total_available % 60}m available in your active chunks, but ~{total_needed // 60}h {total_needed % 60}m of total work. {len(task_queue)} task(s) deferred."
+            if not daily_chunks:
+                overflow_msg = "No available time chunks remain today."
+            else:
+                overflow_msg = f"You have {total_available // 60}h {total_available % 60}m available in your active chunks, but ~{total_needed // 60}h {total_needed % 60}m of total work. {len(task_queue)} task(s) deferred."
 
         return AIPlannerResponse(
             items=items,
@@ -1087,8 +1080,8 @@ Return ONLY valid JSON:
         "category": ["Personal", "University", "Work", "Project"] or null,
         "project_name": "exact project name" or null,
         "tag": "tag name" or null,
-        "due_before": "YYYY-MM-DDTHH:MM:SS" or null,
-        "due_after": "YYYY-MM-DDTHH:MM:SS" or null,
+        "due_before": "YYYY-MM-DDTHH:MM:SS+05:45" or null,
+        "due_after": "YYYY-MM-DDTHH:MM:SS+05:45" or null,
         "completed": true/false/null (true = only completed, false = only not completed, null = all),
         "search_keyword": "text to search in title" or null
     }},

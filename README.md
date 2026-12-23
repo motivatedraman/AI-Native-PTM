@@ -4,7 +4,7 @@ A personal task and execution manager. FastAPI + SQLAlchemy + React + Vite + Tai
 
 The app does one thing: show you today's tasks, and let you add new ones without thinking about it. Everything else is deliberately secondary.
 
-> **Open issue:** Nepali (Devanagari) text does not render. Bikram Sambat dates fall back to Latin. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+> **Nepali text:** Holiday names render in Devanagari via Noto Sans Devanagari. Bikram Sambat calendar dates remain in Latin transliteration by design. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ---
 
@@ -184,7 +184,7 @@ There is no API for this, which was checked rather than assumed. **Nager.Date** 
 
 So the trade is explicit: ~5 minutes of maintenance once a year when the gazette publishes, in exchange for no network call, no key, no rate limit, and no new way for the app to fail. Entries carry a `type` (`public` / `optional` / `local`) because a nationwide day off and a regional festival are not the same thing for planning. Dates carried forward ahead of the gazette are marked `provisional` rather than presented as confirmed — lunar-calendar dates in an unpublished year genuinely cannot be known.
 
-**Nepali text does not render. See [KNOWN_ISSUES.md](KNOWN_ISSUES.md).** Bikram Sambat dates are shown in Latin (`Kartik 1`) as a workaround, and the Devanagari holiday names in `nepalHolidays.json` are kept as data but not rendered. The fonts this app loads carry no Devanagari glyphs, so there is nothing to draw.
+**Nepali text.** Holiday names in `nepalHolidays.json` render in Devanagari via the Noto Sans Devanagari webfont and `--font-np` token. Bikram Sambat dates are shown in Latin (`Kartik 1`) deliberately; browser visual confirmation of the Devanagari holiday rendering is tracked in [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 ---
 
@@ -212,7 +212,10 @@ If `backend/.venv` fails to create with `ensurepip is not available`, install `p
 |---|---|
 | `GEMINI_API_KEY` | Google AI Studio. Keys now use the `AQ.` prefix, not `AIza`, that is the current format, not a mistake. |
 | `AI_MODEL` | `gemini-3.5-flash-lite` works. `gemini-2.0-flash` is retired and returns 404. |
-| `AUTH_PASSWORD` | Empty falls back to a default, set it. |
+| `AI_PROVIDER` | `gemini` (default), `openai`, or `mock`. Unsupported values fail startup. |
+| `AUTH_USERNAME` | Login username. Defaults to `raman`. |
+| `AUTH_PASSWORD` | Required. 8+ characters; startup rejects empty, known defaults (`admin123`, etc.), and placeholders. |
+| `JWT_SECRET` | Required. Random value of at least 32 characters; startup rejects published example values. Generate with `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`. |
 | `CORS_ORIGINS` | Add your host's origin, or the browser will block API calls from a non-localhost UI. |
 | `DATABASE_URL` | `sqlite:///./data/app.db` locally. Relative to process CWD. |
 
@@ -241,20 +244,27 @@ Shortcuts suspend while a focus timer runs, and never fire inside a text input.
 ## Tests
 
 ```bash
-# End-to-end API suite, needs a server on :8001 with an isolated DB
+# End-to-end API suite, needs a server on :8001 with an isolated DB.
+# Both server and suite read AUTH_USERNAME/AUTH_PASSWORD/JWT_SECRET from the
+# environment or .env.
 rm -f /tmp/nexus_e2e.db
 DATABASE_URL="sqlite:////tmp/nexus_e2e.db" AI_PROVIDER=mock PYTHONPATH=. \
   backend/.venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8001 &
 PYTHONPATH=. backend/.venv/bin/python backend/seed.py   # the suite asserts on seed data
 backend/.venv/bin/python backend/tests/e2e_tests.py
 
+# Regression API suite, isolated temp SQLite DB
+backend/.venv/bin/python backend/tests/regression_test.py
+
 # Query-count regression, isolated in-memory DB, never touches app data
 backend/.venv/bin/python backend/tests/perf_test.py
 ```
 
-`e2e_tests.py`. 123 assertions pass, covering auth, task CRUD, timezone round-trips, subtasks, dependencies, projects, tags, quick-add parsing, activity, reflections, settings, and every AI endpoint.
+`e2e_tests.py` covers auth, task CRUD, timezone round-trips, subtasks, dependencies, projects, tags, quick-add parsing, activity, settings, focus sessions, and every AI endpoint.
 
-`perf_test.py`, asserts the task list issues ≤5 queries and that the count **does not grow with row count**. Testing the fixed ceiling rather than a wall-clock number is deliberate: the bug was O(n) round-trips, so the property to protect is O(1).
+`regression_test.py` covers auth startup validation and login rate limiting, task validation and filter counts, context resolver time chunks/siblings, focus single-active/atomic end, daily-log query bounds, quote cache eviction, and migration table metadata.
+
+`perf_test.py` asserts the task list issues ≤5 queries and that the count **does not grow with row count**. Testing the fixed ceiling rather than a wall-clock number is deliberate: the bug was O(n) round-trips, so the property to protect is O(1).
 
 Frontend: `npm run build && npx tsc -b && npx oxlint src && npm audit`.
 

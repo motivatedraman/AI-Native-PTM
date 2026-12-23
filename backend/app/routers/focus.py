@@ -1,11 +1,12 @@
 import csv
 import io
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import desc
+from sqlalchemy import desc, update as sa_update
 
 from backend.app.database import get_db
 from backend.app.models import Task, FocusSession
@@ -25,6 +26,10 @@ def start_focus_session(payload: FocusSessionCreate, db: Session = Depends(get_d
         if not task:
             raise HTTPException(status_code=404, detail="Task not found")
 
+    active = db.query(FocusSession.id).filter(FocusSession.status == "active").first()
+    if active:
+        raise HTTPException(status_code=409, detail="A focus session is already active")
+
     session = FocusSession(
         task_id=payload.task_id,
         planned_minutes=payload.planned_minutes,
@@ -32,7 +37,12 @@ def start_focus_session(payload: FocusSessionCreate, db: Session = Depends(get_d
         started_at=utcnow()
     )
     db.add(session)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # The partial unique index is the final arbiter under concurrent starts.
+        db.rollback()
+        raise HTTPException(status_code=409, detail="A focus session is already active")
     db.refresh(session)
 
     if task:
@@ -41,7 +51,6 @@ def start_focus_session(payload: FocusSessionCreate, db: Session = Depends(get_d
             task.status = "doing"
             task.updated_at = utcnow()
             db.commit()
-            db.refresh(session)
 
         log_activity(
             db, action_type="focus_started",
@@ -69,25 +78,37 @@ def end_focus_session(session_id: int, payload: FocusSessionUpdate, db: Session 
         raise HTTPException(status_code=400, detail="Focus session already ended")
 
     data = payload.model_dump(exclude_unset=True)
-
     actual_minutes = data.get("actual_minutes")
     final_status = data.get("status") or "completed"
+    break_taken = bool(data.get("break_taken", False))
 
-    session.actual_minutes = actual_minutes if actual_minutes is not None else 0
-    session.status = final_status
-    session.break_taken = bool(data.get("break_taken", False))
-    session.ended_at = utcnow()
+    # Atomic transition: concurrent PATCH requests race on this WHERE clause,
+    # and only the one that changes the row may add minutes to the task.
+    result = db.execute(
+        sa_update(FocusSession)
+        .where(FocusSession.id == session_id, FocusSession.status == "active")
+        .values(
+            actual_minutes=actual_minutes if actual_minutes is not None else 0,
+            status=final_status,
+            break_taken=break_taken,
+            ended_at=utcnow(),
+        )
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Focus session already ended")
 
     logged_task: Optional[Task] = None
     if session.task_id:
         task = db.query(Task).filter(Task.id == session.task_id).first()
         if task:
             logged_task = task
-            if session.actual_minutes > 0:
-                task.spent_minutes = (task.spent_minutes or 0) + session.actual_minutes
+            if actual_minutes and actual_minutes > 0:
+                task.spent_minutes = (task.spent_minutes or 0) + actual_minutes
                 task.updated_at = utcnow()
 
     db.commit()
+    db.refresh(session)
 
     if logged_task:
         log_activity(
@@ -99,11 +120,10 @@ def end_focus_session(session_id: int, payload: FocusSessionUpdate, db: Session 
                 "planned_minutes": session.planned_minutes,
                 "actual_minutes": session.actual_minutes,
                 "final_status": final_status,
-                "break_taken": session.break_taken
+                "break_taken": break_taken
             }
         )
 
-    db.refresh(session)
     return session
 
 

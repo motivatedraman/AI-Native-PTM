@@ -13,7 +13,7 @@ import {
   Loader2,
   Timer
 } from 'lucide-react';
-import { Task, Project, Tag, Subtask } from '../types';
+import { Task, Project, Subtask } from '../types';
 import { api } from '../services/api';
 import { formatTimeNPT, formatDateNPT, utcToNPTInput, nptInputToUTC } from '../utils/time';
 import { DecomposeBanner } from './DecomposeBanner';
@@ -25,7 +25,6 @@ interface TaskDetailModalProps {
   onTaskUpdated: (updated: Task) => void;
   onTaskDeleted: (id: number) => void;
   projects: Project[];
-  tags: Tag[];
   onStartFocus?: (task: Task) => void;
 }
 
@@ -36,7 +35,6 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
   onTaskUpdated,
   onTaskDeleted,
   projects,
-  tags: _tags,
   onStartFocus,
 }) => {
   const [title, setTitle] = useState(task?.title ?? '');
@@ -497,16 +495,10 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({
           {/* V2: AI Decompose Banner */}
           <DecomposeBanner
             taskId={task.id}
-            taskTitle={task.title}
-            existingSubtaskCount={task.subtasks.length}
             onSubtasksAdded={() => {
-              // Refresh the task to get updated subtasks
-              api.getTasks().then(() => {
-                api.getTasks({ search: task.title }).then(tasks => {
-                  const updated = tasks.find(t => t.id === task.id);
-                  if (updated) onTaskUpdated(updated);
-                });
-              });
+              api.getTask(task.id)
+                .then(onTaskUpdated)
+                .catch(err => console.error('Failed to refresh task:', err));
             }}
           />
 

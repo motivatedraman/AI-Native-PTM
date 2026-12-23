@@ -35,8 +35,6 @@ TABLES = [
     "task_tags",
     "task_dependencies",
     "activity_logs",
-    "daily_reflections",
-    "ai_suggestions",
     "focus_sessions",
 ]
 
@@ -53,6 +51,12 @@ def build_engine(url, readonly=False):
             return create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
         return create_engine(url)
 
+    if url.startswith("postgres://"):
+        url = url.replace("postgres://", "postgresql://", 1)
+    # SQLAlchemy resolves bare postgresql:// to psycopg3, but this project
+    # installs psycopg2-binary. Pin the driver like config.get_engine_url().
+    if url.startswith("postgresql://"):
+        url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
     # A hosted Postgres usually needs TLS.
     if "sslmode" not in url:
         url = url + ("&" if "?" in url else "?") + "sslmode=require"
@@ -79,7 +83,7 @@ def main():
     from sqlalchemy import create_engine, inspect, text
     from backend.app.models import (
         Project, Tag, Subtask, ActivityLog, Task, TaskDependency,
-        DailyReflection, UserSettings, AISuggestion, FocusSession,
+        UserSettings, FocusSession,
     )
     from backend.app.database import Base
 

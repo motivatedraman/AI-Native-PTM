@@ -66,6 +66,12 @@ export const api = {
     return res.json();
   },
 
+  async getTask(taskId: number): Promise<Task> {
+    const res = await fetch(`${API_BASE}/tasks/${taskId}`, { headers: getHeaders() });
+    if (!res.ok) throw new Error('Failed to fetch task');
+    return res.json();
+  },
+
   /**
    * Fetch every task, paging until the server stops returning full pages.
    *
@@ -77,7 +83,7 @@ export const api = {
   async getAllTasks(): Promise<Task[]> {
     const PAGE = 200;
     const collected: Task[] = [];
-    for (let offset = 0; offset < 5000; offset += PAGE) {
+    for (let offset = 0; ; offset += PAGE) {
       const page = await this.getTasksPage(offset, PAGE);
       collected.push(...page);
       if (page.length < PAGE) break;
@@ -327,7 +333,12 @@ export const api = {
       headers: getHeaders(),
       body: JSON.stringify({ task_id: taskId, planned_minutes: plannedMinutes }),
     });
-    if (!res.ok) throw new Error('Failed to start focus session');
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const error = new Error(err.detail || 'Failed to start focus session') as Error & { status?: number };
+      error.status = res.status;
+      throw error;
+    }
     return res.json();
   },
 

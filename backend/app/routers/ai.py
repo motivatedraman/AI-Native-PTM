@@ -1,6 +1,6 @@
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from datetime import datetime
 
 from backend.app.database import get_db
@@ -18,7 +18,7 @@ from backend.app.schemas import (
 )
 from backend.app.services import ai_service
 from backend.app.services.context_resolver import ContextResolver
-from backend.app.services.npt import day_bounds_utc, utcnow
+from backend.app.services.npt import as_utc, day_bounds_utc, utcnow
 
 router = APIRouter(prefix="/api/ai", tags=["AI Integration"])
 
@@ -184,18 +184,27 @@ async def execute_nl_search(payload: AINLSearchRequest, db: Session = Depends(ge
         query = query.filter(Task.status != "done")
     if filters.get("due_before"):
         try:
-            dt = datetime.fromisoformat(filters["due_before"])
+            dt = as_utc(datetime.fromisoformat(filters["due_before"]))
             query = query.filter(Task.due_date <= dt)
         except (ValueError, TypeError):
             pass
     if filters.get("due_after"):
         try:
-            dt = datetime.fromisoformat(filters["due_after"])
+            dt = as_utc(datetime.fromisoformat(filters["due_after"]))
             query = query.filter(Task.due_date >= dt)
         except (ValueError, TypeError):
             pass
 
-    tasks = query.order_by(Task.due_date.asc().nullslast()).limit(50).all()
+    tasks = (
+        query.options(
+            selectinload(Task.subtasks),
+            selectinload(Task.tags),
+            selectinload(Task.project),
+        )
+        .order_by(Task.due_date.asc().nullslast(), Task.id.desc())
+        .limit(50)
+        .all()
+    )
 
     return {
         "filters": filters,

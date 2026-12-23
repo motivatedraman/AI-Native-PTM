@@ -177,7 +177,7 @@ class ContextResolver:
             "total_available_hours": round(remaining_minutes_today / 60, 1),
             "available_start": start_hour,
             "available_end": end_hour,
-            "daily_chunks": active_remaining_chunks if active_remaining_chunks else parsed_chunks,
+            "daily_chunks": active_remaining_chunks,
             "today_tasks": [self._task_summary(t) for t in today_tasks],
             "overdue_tasks": [self._task_summary(t) for t in overdue_tasks],
             "upcoming_tasks": [self._task_summary(t) for t in upcoming_tasks[:10]],
@@ -233,7 +233,7 @@ class ContextResolver:
             siblings = [
                 self._task_summary(t)
                 for t in self.db.query(Task).filter(
-                    Task.project_id == task_id,
+                    Task.project_id == task.project_id,
                     Task.id != task_id
                 ).limit(10).all()
             ]

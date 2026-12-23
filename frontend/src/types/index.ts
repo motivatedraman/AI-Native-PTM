@@ -188,14 +188,6 @@ export interface AISuggestion {
   action?: Record<string, any>;
 }
 
-export interface DailyReflection {
-  id: number;
-  reflection_date: string;
-  content: string;
-  mood?: string | null;
-  created_at: string;
-}
-
 export interface TimeChunk {
   start: string;
   end: string;

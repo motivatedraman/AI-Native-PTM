@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Request, status, Depends
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -57,8 +58,8 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        content={"detail": exc.errors()}
+        status_code=422,
+        content={"detail": jsonable_encoder(exc.errors())}
     )
 
 @app.exception_handler(Exception)
@@ -67,7 +68,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     traceback.print_exc()
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        content={"detail": f"Server error: {str(exc)}"}
+        content={"detail": "Internal server error"}
     )
 
 # Include Routers
@@ -85,6 +86,8 @@ app.include_router(quote_router, dependencies=[Depends(get_current_user)])
 @app.on_event("startup")
 def create_tables():
     """Auto-create tables on first run and ensure missing columns exist."""
+    settings.validate_auth_config()
+
     # Import all active models so Base.metadata knows about them
     from backend.app.models import (
         Project, Tag, Subtask, ActivityLog, Task,
@@ -118,6 +121,30 @@ def create_tables():
                             conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"))
                             conn.commit()
                             print(f"[Startup] Added missing column: {table_name}.{col_name}")
+            if "focus_sessions" in existing_tables:
+                # Close older duplicates before enforcing the single-active
+                # invariant with a partial unique index. This also covers
+                # databases created by the boot hook instead of alembic.
+                conn.execute(text("""
+                    UPDATE focus_sessions
+                    SET status = 'abandoned',
+                        ended_at = COALESCE(ended_at, CURRENT_TIMESTAMP),
+                        actual_minutes = COALESCE(actual_minutes, 0)
+                    WHERE status = 'active'
+                      AND id NOT IN (
+                          SELECT keep_id FROM (
+                              SELECT MAX(id) AS keep_id
+                              FROM focus_sessions
+                              WHERE status = 'active'
+                              GROUP BY status
+                          ) AS newest
+                      )
+                """))
+                conn.execute(text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_focus_sessions_single_active "
+                    "ON focus_sessions (status) WHERE status = 'active'"
+                ))
+                conn.commit()
     except Exception as ex:
         print(f"[Startup] Warning during column verification: {ex}")
 

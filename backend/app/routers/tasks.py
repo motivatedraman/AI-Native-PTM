@@ -15,20 +15,17 @@ from backend.app.services.npt import utcnow, as_utc
 
 router = APIRouter(prefix="/api/tasks", tags=["Tasks"])
 
-@router.get("", response_model=List[TaskResponse])
-def get_tasks(
-    status: Optional[str] = Query(None, description="Filter by status: inbox, planned, doing, done"),
-    category: Optional[str] = Query(None, description="Filter by category"),
-    project_id: Optional[int] = Query(None, description="Filter by project ID"),
-    priority: Optional[str] = Query(None, description="Filter by priority"),
-    tag: Optional[str] = Query(None, description="Filter by tag name"),
-    search: Optional[str] = Query(None, description="Search keyword in title/description"),
-    limit: int = Query(500, ge=1, le=5000),
-    offset: int = Query(0, ge=0),
-    db: Session = Depends(get_db)
+
+def _apply_task_filters(
+    query,
+    *,
+    status: Optional[str] = None,
+    category: Optional[str] = None,
+    project_id: Optional[int] = None,
+    priority: Optional[str] = None,
+    tag: Optional[str] = None,
+    search: Optional[str] = None,
 ):
-    query = db.query(Task)
-    
     if status:
         query = query.filter(Task.status == status)
     if category:
@@ -42,6 +39,74 @@ def get_tasks(
     if search:
         search_fmt = f"%{search}%"
         query = query.filter(or_(Task.title.ilike(search_fmt), Task.description.ilike(search_fmt)))
+    return query
+
+
+def _validate_project_exists(db: Session, project_id: Optional[int]) -> None:
+    if project_id is not None and not db.query(Project.id).filter(Project.id == project_id).first():
+        raise HTTPException(status_code=400, detail="Project not found")
+
+
+def _validate_parent_task(
+    db: Session,
+    task_id: Optional[int],
+    parent_task_id: Optional[int],
+) -> None:
+    if parent_task_id is None:
+        return
+    if task_id is not None and parent_task_id == task_id:
+        raise HTTPException(status_code=400, detail="Task cannot be its own parent")
+
+    parent = db.query(Task).filter(Task.id == parent_task_id).first()
+    if not parent:
+        raise HTTPException(status_code=400, detail="Parent task not found")
+    if task_id is None:
+        return
+
+    seen = {parent_task_id}
+    current = parent
+    while current.parent_task_id is not None:
+        if current.parent_task_id == task_id:
+            raise HTTPException(status_code=400, detail="Parent task would create a cycle")
+        if current.parent_task_id in seen:
+            break
+        seen.add(current.parent_task_id)
+        current = db.query(Task).filter(Task.id == current.parent_task_id).first()
+        if not current:
+            break
+
+
+def _validate_tags(db: Session, tag_ids: Optional[List[int]]) -> List[Tag]:
+    if not tag_ids:
+        return []
+    unique_ids = set(tag_ids)
+    tags = db.query(Tag).filter(Tag.id.in_(unique_ids)).all()
+    if len(tags) != len(unique_ids):
+        raise HTTPException(status_code=400, detail="One or more tags not found")
+    return tags
+
+
+@router.get("", response_model=List[TaskResponse])
+def get_tasks(
+    status: Optional[str] = Query(None, description="Filter by status: inbox, planned, doing, done"),
+    category: Optional[str] = Query(None, description="Filter by category"),
+    project_id: Optional[int] = Query(None, description="Filter by project ID"),
+    priority: Optional[str] = Query(None, description="Filter by priority"),
+    tag: Optional[str] = Query(None, description="Filter by tag name"),
+    search: Optional[str] = Query(None, description="Search keyword in title/description"),
+    limit: int = Query(500, ge=1, le=5000),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db)
+):
+    query = _apply_task_filters(
+        db.query(Task),
+        status=status,
+        category=category,
+        project_id=project_id,
+        priority=priority,
+        tag=tag,
+        search=search,
+    )
 
     # Eager-load every relationship TaskResponse serializes. Without this
     # SQLAlchemy lazy-loads each one per row: measured at 201 queries /
@@ -80,27 +145,37 @@ def get_tasks(
 
 @router.get("/count")
 def count_tasks(
-    status: Optional[str] = Query(None),
+    status: Optional[str] = Query(None, description="Filter by status: inbox, planned, doing, done"),
+    category: Optional[str] = Query(None, description="Filter by category"),
+    project_id: Optional[int] = Query(None, description="Filter by project ID"),
+    priority: Optional[str] = Query(None, description="Filter by priority"),
+    tag: Optional[str] = Query(None, description="Filter by tag name"),
+    search: Optional[str] = Query(None, description="Search keyword in title/description"),
     db: Session = Depends(get_db),
 ):
-    """Total matching the same filters as GET /api/tasks, ignoring limit.
-
-    Lets the client notice that a response was truncated instead of
-    quietly rendering an incomplete list.
-    """
-    query = db.query(Task)
-    if status:
-        query = query.filter(Task.status == status)
+    """Total matching the same filters as GET /api/tasks, ignoring limit."""
+    query = _apply_task_filters(
+        db.query(Task),
+        status=status,
+        category=category,
+        project_id=project_id,
+        priority=priority,
+        tag=tag,
+        search=search,
+    )
     return {"total": query.count()}
 
 @router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 def create_task(task_in: TaskCreate, db: Session = Depends(get_db)):
+    _validate_project_exists(db, task_in.project_id)
+    _validate_parent_task(db, None, task_in.parent_task_id)
+
     task = Task(
         title=task_in.title,
         description=task_in.description,
         status=task_in.status or "inbox",
         priority=task_in.priority or "medium",
-        due_date=task_in.due_date,
+        due_date=as_utc(task_in.due_date) if task_in.due_date else None,
         estimated_minutes=task_in.estimated_minutes,
         category=task_in.category or "Personal",
         project_id=task_in.project_id,
@@ -111,7 +186,7 @@ def create_task(task_in: TaskCreate, db: Session = Depends(get_db)):
 
     # Attach tags if any
     if task_in.tag_ids:
-        tags = db.query(Tag).filter(Tag.id.in_(task_in.tag_ids)).all()
+        tags = _validate_tags(db, task_in.tag_ids)
         task.tags.extend(tags)
 
     db.add(task)
@@ -213,12 +288,16 @@ def update_task(task_id: int, task_update: TaskUpdate, db: Session = Depends(get
     old_status = task.status
     update_data = task_update.model_dump(exclude_unset=True)
 
+    if "project_id" in update_data:
+        _validate_project_exists(db, update_data["project_id"])
+    if "parent_task_id" in update_data:
+        _validate_parent_task(db, task_id, update_data["parent_task_id"])
+
     # Handle tag_ids specially
     if "tag_ids" in update_data:
         tag_ids = update_data.pop("tag_ids")
         if tag_ids is not None:
-            tags = db.query(Tag).filter(Tag.id.in_(tag_ids)).all()
-            task.tags = tags
+            task.tags = _validate_tags(db, tag_ids)
 
     # Apply updates
     for field, value in update_data.items():

@@ -18,7 +18,7 @@ import { DailyLogView } from './views/DailyLogView';
 import { WeeklyReviewView } from './views/WeeklyReviewView';
 import { ManualView } from './views/ManualView';
 import { CalendarView } from './views/CalendarView';
-import { Task, Project, Tag, ActiveView, AIStatus, FocusFinishedResult, FocusSession, DailyQuote } from './types';
+import { Task, Project, ActiveView, AIStatus, FocusFinishedResult, FocusSession, DailyQuote } from './types';
 import { api } from './services/api';
 import { Menu } from 'lucide-react';
 import { useStreak } from './utils/useStreak';
@@ -34,7 +34,6 @@ export const App: React.FC = () => {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
   const [aiStatus, setAiStatus] = useState<AIStatus | null>(null);
   const [quote, setQuote] = useState<DailyQuote | null>(null);
   
@@ -66,10 +65,12 @@ export const App: React.FC = () => {
           break_taken: result.breakTaken,
         });
         if (ended.task) handleTaskUpdated(ended.task);
-        return;
       } catch (err) {
+        // Do not fall back to logTaskTime here: if the session was already
+        // ended server-side, logging again would double-count the minutes.
         console.error('Failed to end focus session on server:', err);
       }
+      return;
     }
     if (result.taskId && result.actualMinutes > 0) {
       try {
@@ -96,6 +97,7 @@ export const App: React.FC = () => {
       else if (focus.phase === 'break') focus.skipBreak();
       return;
     }
+    if (focus.isActive) return;
     setIsFocusMinimized(true);
     focus.start(task.id, task.title, task.estimated_minutes || 25);
   };
@@ -148,15 +150,13 @@ export const App: React.FC = () => {
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [tasksRes, projectsRes, tagsRes, aiStatusRes] = await Promise.all([
+      const [tasksRes, projectsRes, aiStatusRes] = await Promise.all([
         api.getAllTasks(),
         api.getProjects(),
-        api.getTags(),
         api.getAIStatus().catch(() => null),
       ]);
       setTasks(tasksRes);
       setProjects(projectsRes);
-      setTags(tagsRes);
       if (aiStatusRes) setAiStatus(aiStatusRes);
       // Background enhancement: a failed quote must never block the page.
       api.getQuote().then(setQuote).catch(() => setQuote(null));
@@ -167,20 +167,14 @@ export const App: React.FC = () => {
     }
   };
 
-  // Projects and tags are reference data: small, rarely edited, but a
-  // project created in the database console is invisible until the client
-  // refetches. Re-fetch on tab focus so that gap is one blur away, not one
-  // redeploy away.
+  // Projects are reference data: small, rarely edited, but a project created
+  // in the database console is invisible until the client refetches. Re-fetch
+  // on tab focus so that gap is one blur away, not one redeploy away.
   const refreshReferenceData = async () => {
     try {
-      const [projectsRes, tagsRes] = await Promise.all([
-        api.getProjects(),
-        api.getTags(),
-      ]);
-      setProjects(projectsRes);
-      setTags(tagsRes);
+      setProjects(await api.getProjects());
     } catch (err) {
-      console.error("Failed to refresh projects/tags:", err);
+      console.error("Failed to refresh projects:", err);
     }
   };
 
@@ -194,7 +188,6 @@ export const App: React.FC = () => {
     setCurrentUser(null);
     setTasks([]);
     setProjects([]);
-    setTags([]);
   };
 
   // Global Keyboard Shortcuts
@@ -361,17 +354,13 @@ export const App: React.FC = () => {
   const handleStartTask = async (taskId: number) => {
     try {
       const task = tasks.find(t => t.id === taskId);
-      if (task && task.status !== 'doing') {
-        const updated = await api.updateTask(taskId, { status: 'doing' });
-        handleTaskUpdated(updated);
-      }
-      // Open task detail
-      const freshTask = tasks.find(t => t.id === taskId);
-      if (freshTask) {
-        setSelectedTask(freshTask);
-        setIsDetailOpen(true);
-      }
-      await loadTasksOnly();
+      if (!task) return;
+      const updated = task.status === 'doing'
+        ? task
+        : await api.updateTask(taskId, { status: 'doing' });
+      if (updated !== task) handleTaskUpdated(updated);
+      setSelectedTask(updated);
+      setIsDetailOpen(true);
     } catch (err) {
       console.error('Failed to start task:', err);
     }
@@ -465,11 +454,9 @@ export const App: React.FC = () => {
             {activeView === 'inbox' && (
               <InboxView
                 tasks={tasks}
-                projects={projects}
                 onSelectTask={handleSelectTask}
                 onToggleComplete={handleToggleComplete}
                 onTaskCreated={handleTaskCreated}
-                onTaskDeleted={handleTaskDeleted}
               />
             )}
 
@@ -574,7 +561,6 @@ export const App: React.FC = () => {
         onTaskUpdated={handleTaskUpdated}
         onTaskDeleted={handleTaskDeleted}
         projects={projects}
-        tags={tags}
         onStartFocus={(task) => {
           setIsDetailOpen(false);
           setFocusTargetTask(task);
@@ -589,7 +575,7 @@ export const App: React.FC = () => {
         onStart={(minutes) => {
           const target = focusTargetTask;
           setFocusTargetTask(null);
-          if (target) {
+          if (target && !focus.isActive) {
             setIsFocusMinimized(false);
             focus.start(target.id, target.title, minutes);
           }

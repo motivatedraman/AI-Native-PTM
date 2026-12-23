@@ -32,14 +32,6 @@ class AISubtaskSuggestResponse(BaseModel):
     task_id: int
     suggested_subtasks: List[str]
 
-class AIDailySummaryRequest(BaseModel):
-    date: str
-
-class AIDailySummaryResponse(BaseModel):
-    date: str
-    summary: str
-    highlights: List[str] = []
-
 class AIStatusResponse(BaseModel):
     is_configured: bool
     provider: str
@@ -136,36 +128,6 @@ class AIChatRequest(BaseModel):
 class AIChatResponse(BaseModel):
     answer: str
     actions: List[Dict[str, Any]] = []
-
-class AISuggestionResponse(BaseModel):
-    id: int
-    suggestion_type: str
-    title: str
-    description: Optional[str] = None
-    action_payload: Optional[Dict[str, Any]] = None
-    task_id: Optional[int] = None
-    project_id: Optional[int] = None
-    is_dismissed: bool = False
-    is_applied: bool = False
-
-class AISuggestionCreateRequest(BaseModel):
-    suggestion_type: str
-    title: str
-    description: Optional[str] = None
-    action_payload: Optional[Dict[str, Any]] = None
-    task_id: Optional[int] = None
-    project_id: Optional[int] = None
-
-class DailyReflectionRequest(BaseModel):
-    content: str
-    mood: Optional[str] = None
-
-class DailyReflectionResponse(BaseModel):
-    id: int
-    reflection_date: str
-    content: str
-    mood: Optional[str] = None
-    created_at: str
 
 class UserSettingsResponse(BaseModel):
     available_start_hour: int

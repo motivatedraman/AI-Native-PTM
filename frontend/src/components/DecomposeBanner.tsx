@@ -5,15 +5,11 @@ import { api } from '../services/api';
 
 interface DecomposeBannerProps {
   taskId: number;
-  taskTitle: string;
-  existingSubtaskCount: number;
   onSubtasksAdded: () => void;
 }
 
 export const DecomposeBanner: React.FC<DecomposeBannerProps> = ({
   taskId,
-  taskTitle: _taskTitle,
-  existingSubtaskCount: _existingSubtaskCount,
   onSubtasksAdded,
 }) => {
   const [result, setResult] = useState<DecomposeResult | null>(null);

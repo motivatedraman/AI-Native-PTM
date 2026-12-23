@@ -4,25 +4,21 @@ import {
   ArrowRight, 
   Circle, 
 } from 'lucide-react';
-import { Task, Project } from '../types';
+import { Task } from '../types';
 import { api } from '../services/api';
 
 interface InboxViewProps {
   tasks: Task[];
-  projects: Project[];
   onSelectTask: (task: Task) => void;
   onToggleComplete: (task: Task) => void;
   onTaskCreated: (task: Task) => void;
-  onTaskDeleted: (id: number) => void;
 }
 
 export const InboxView: React.FC<InboxViewProps> = ({
   tasks,
-  projects: _projects,
   onSelectTask,
   onToggleComplete,
   onTaskCreated,
-  onTaskDeleted: _onTaskDeleted,
 }) => {
   const [quickInput, setQuickInput] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);

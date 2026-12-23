@@ -6,15 +6,21 @@ isolated SQLite DB in heuristic-AI mode. Covers auth, tasks CRUD, timezone
 round-trips, subtasks, dependencies, projects, tags, quick-add NLP parsing,
 activity, reflections, settings and all AI endpoints.
 """
+import os
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
 
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+from backend.app.config import settings  # noqa: E402
+
 BASE = "http://127.0.0.1:8001"
-USERNAME = "raman"
-PASSWORD = "admin123"
+USERNAME = settings.get_auth_username()
+PASSWORD = settings.get_auth_password()
 
 # Nepali timezone, for computing the expected instant in assertions.
 NPT = timezone(timedelta(hours=5, minutes=45))
@@ -462,7 +468,12 @@ r = client.post("/api/focus/sessions", json={"planned_minutes": 25})
 check("create focus session for export -> 201", r.status_code == 201, f"got {r.status_code}")
 if r.status_code == 201:
     fs_id = r.json()["id"]
-    client.patch(f"/api/focus/sessions/{fs_id}", json={"actual_minutes": 20, "status": "completed"})
+    r_dup = client.post("/api/focus/sessions", json={"planned_minutes": 10})
+    check("overlapping focus session -> 409", r_dup.status_code == 409, f"got {r_dup.status_code}")
+    r_end = client.patch(f"/api/focus/sessions/{fs_id}", json={"actual_minutes": 20, "status": "completed"})
+    check("end focus session -> 200", r_end.status_code == 200, f"got {r_end.status_code}")
+    r_again = client.patch(f"/api/focus/sessions/{fs_id}", json={"actual_minutes": 20, "status": "completed"})
+    check("end already-ended session -> 400", r_again.status_code == 400, f"got {r_again.status_code}")
 r = client.get("/api/focus/export?days=7")
 check("export CSV -> 200", r.status_code == 200, f"got {r.status_code}")
 check("export CSV content-type is text/csv", "text/csv" in r.headers.get("content-type", ""), r.headers.get("content-type", ""))

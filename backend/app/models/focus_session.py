@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Boolean, Index, text
 from sqlalchemy.orm import relationship
 from backend.app.database import Base
 from backend.app.services.npt import utcnow
@@ -6,6 +6,15 @@ from backend.app.services.npt import utcnow
 
 class FocusSession(Base):
     __tablename__ = "focus_sessions"
+    __table_args__ = (
+        Index(
+            "uq_focus_sessions_single_active",
+            "status",
+            unique=True,
+            sqlite_where=text("status = 'active'"),
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)

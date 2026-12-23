@@ -1,16 +1,23 @@
 from datetime import datetime, date, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.orm import Session
-from sqlalchemy import desc, func
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import desc
 
 from backend.app.database import get_db
 from backend.app.models import ActivityLog, Task
 from backend.app.schemas import ActivityLogResponse, DailyLogGroup, TaskResponse
-from backend.app.services import ai_service
 from backend.app.services.npt import today_npt, day_bounds_utc
 
 router = APIRouter(prefix="/api", tags=["Activity & Daily Log"])
+
+
+def _task_eager_load(query):
+    return query.options(
+        selectinload(Task.subtasks),
+        selectinload(Task.tags),
+        selectinload(Task.project),
+    )
 
 @router.get("/activity", response_model=List[ActivityLogResponse])
 def get_recent_activity(
@@ -21,7 +28,7 @@ def get_recent_activity(
     return activities
 
 @router.get("/daily-log", response_model=DailyLogGroup)
-async def get_daily_log(
+def get_daily_log(
     target_date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format, defaults to today"),
     db: Session = Depends(get_db)
 ):
@@ -36,7 +43,7 @@ async def get_daily_log(
     day_start, day_end = day_bounds_utc(day)
 
     # Completed tasks on this day
-    completed_tasks = db.query(Task).filter(
+    completed_tasks = _task_eager_load(db.query(Task)).filter(
         Task.completed_at >= day_start,
         Task.completed_at <= day_end
     ).all()
@@ -49,11 +56,14 @@ async def get_daily_log(
         ActivityLog.action_type.in_(["task_moved", "task_edited", "task_reopened"])
     ).distinct().all()
     worked_ids = [t[0] for t in worked_on_task_ids if t[0] is not None]
-    
-    worked_on_tasks = db.query(Task).filter(Task.id.in_(worked_ids)).all() if worked_ids else []
+
+    worked_on_tasks = (
+        _task_eager_load(db.query(Task)).filter(Task.id.in_(worked_ids)).all()
+        if worked_ids else []
+    )
 
     # Tasks created on this day
-    created_tasks = db.query(Task).filter(
+    created_tasks = _task_eager_load(db.query(Task)).filter(
         Task.created_at >= day_start,
         Task.created_at <= day_end
     ).all()
@@ -64,20 +74,13 @@ async def get_daily_log(
         ActivityLog.created_at <= day_end
     ).order_by(desc(ActivityLog.created_at)).all()
 
-    # Generate AI summary
-    comp_titles = [t.title for t in completed_tasks]
-    act_descs = [a.description for a in activities]
-    ai_summary = await ai_service.generate_daily_summary(
-        date_str=day.strftime("%B %d, %Y"),
-        completed_titles=comp_titles,
-        activity_descriptions=act_descs
-    )
-
     return DailyLogGroup(
         date=day.isoformat(),
         completed_tasks=[TaskResponse.model_validate(t) for t in completed_tasks],
         worked_on_tasks=[TaskResponse.model_validate(t) for t in worked_on_tasks],
         created_tasks=[TaskResponse.model_validate(t) for t in created_tasks],
         activities=[ActivityLogResponse.model_validate(a) for a in activities],
-        ai_summary=ai_summary
+        # AI summaries are generated separately via /api/ai/daily-summary/{date}
+        # so this timeline never waits on a model call.
+        ai_summary=None
     )

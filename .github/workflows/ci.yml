@@ -9,6 +9,10 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    env:
+      AUTH_USERNAME: raman
+      AUTH_PASSWORD: ci-e2e-password-9x82
+      JWT_SECRET: ci-e2e-jwt-secret-4b1d5f7a9c2e6f8a0b3d5e7f9a1c3e5f
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -18,6 +22,14 @@ jobs:
         run: pip install -r backend/requirements.txt
       - name: Query-count regression test
         run: python backend/tests/perf_test.py
+      - name: Alembic migration smoke test
+        env:
+          DATABASE_URL: sqlite:////tmp/nexus_alembic.db
+        run: |
+          rm -f /tmp/nexus_alembic.db
+          PYTHONPATH=. alembic upgrade head
+      - name: Regression API suite
+        run: python backend/tests/regression_test.py
       - name: End-to-end API suite
         env:
           DATABASE_URL: sqlite:////tmp/nexus_e2e.db

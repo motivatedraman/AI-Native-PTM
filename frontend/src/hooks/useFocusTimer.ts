@@ -124,23 +124,27 @@ export function useFocusTimer(options: UseFocusTimerOptions = {}) {
     }
   }, [session, now, remainingMs]);
 
-  // ── Restore check: session expired while the app was closed ──
+  // ── Restore check: session finished/expired while the app was closed ──
   useEffect(() => {
     if (didRestoreCheck.current) return;
     didRestoreCheck.current = true;
     const restored = loadPersisted();
-    if (!restored || restored.phase === 'finished') return;
+    if (!restored) return;
     const restoredElapsed = elapsedOf(restored, Date.now());
     const expired = restoredElapsed >= restored.plannedMinutes * 60 * 1000;
     const stale = Date.now() - restored.startedAtEpoch > 24 * 60 * 60 * 1000;
-    if (expired || stale) {
+    const finished = restored.phase === 'finished';
+    if (finished || expired || stale) {
+      const completed = finished || expired;
       const result: FocusFinishedResult = {
         sessionId: restored.sessionId,
         taskId: restored.taskId,
         taskTitle: restored.taskTitle,
         plannedMinutes: restored.plannedMinutes,
-        actualMinutes: Math.min(restored.plannedMinutes, Math.round(restoredElapsed / 60000)),
-        status: 'completed',
+        actualMinutes: completed
+          ? restored.plannedMinutes
+          : Math.min(restored.plannedMinutes, Math.round(restoredElapsed / 60000)),
+        status: completed ? 'completed' : 'abandoned',
         breakTaken: restored.breakTaken,
       };
       setSession(null);
@@ -151,10 +155,19 @@ export function useFocusTimer(options: UseFocusTimerOptions = {}) {
 
   // ── Actions ────────────────────────────────
   const start = useCallback(async (taskId: number | null, taskTitle: string, plannedMinutes: number) => {
+    if (sessionRef.current) {
+      console.warn('Cannot start a focus session while another is active');
+      return false;
+    }
+
     let created: FocusSession | null = null;
     try {
       created = await api.startFocusSession(taskId, plannedMinutes);
     } catch (err) {
+      if ((err as { status?: number })?.status === 409) {
+        console.error('A focus session is already active on the server:', err);
+        return false;
+      }
       console.error('Failed to register focus session on server, continuing locally:', err);
     }
 
@@ -176,6 +189,7 @@ export function useFocusTimer(options: UseFocusTimerOptions = {}) {
     setSession(state);
     persist(state);
     if (created) optionsRef.current.onStarted?.(created);
+    return true;
   }, []);
 
   const pause = useCallback(() => {

@@ -69,6 +69,8 @@ async def get_quote():
     key = today.isoformat()
 
     if key not in _cache:
+        # Keep at most the current day's quote; yesterday's entry is useless.
+        _cache.clear()
         remote = await _fetch_remote()
         if remote:
             remote.date = key
