@@ -83,8 +83,10 @@ e = create_engine(url)
 insp = inspect(e)
 tables = set(insp.get_table_names())
 
-with e.connect() as c:
-    stamped = c.execute(text("select version_num from alembic_version")).scalar()
+stamped = None
+if "alembic_version" in tables:
+    with e.connect() as c:
+        stamped = c.execute(text("select version_num from alembic_version")).scalar()
 
 if not tables:
     print("   Empty database. Migrations will run from the beginning.")
@@ -113,8 +115,11 @@ if "sslmode" not in url:
     url += "sslmode=require"
 e = create_engine(url)
 with e.begin() as c:
-    already = c.execute(text("select version_num from alembic_version")).scalar()
-    if not already and "tasks" in set(inspect(e).get_table_names()):
+    existing_tables = set(inspect(e).get_table_names())
+    already = None
+    if "alembic_version" in existing_tables:
+        already = c.execute(text("select version_num from alembic_version")).scalar()
+    if not already and "tasks" in existing_tables:
         c.execute(text("insert into alembic_version (version_num) values (:v)"), {"v": "$REV"})
         print(f"   Stamped as $REV")
 EOF
