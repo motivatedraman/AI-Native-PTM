@@ -3,6 +3,12 @@ set -e
 PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$PROJECT_ROOT"
 
+# Render sets PORT and expects one foreground web process. The built frontend
+# is already served by FastAPI from frontend/dist, so no Vite dev server.
+if [ -n "${PORT:-}" ]; then
+  exec python -m uvicorn backend.app.main:app --host 0.0.0.0 --port "$PORT"
+fi
+
 # Kill any existing processes first
 pkill -f "uvicorn backend.app.main" 2>/dev/null || true
 pkill -f "vite" 2>/dev/null || true
