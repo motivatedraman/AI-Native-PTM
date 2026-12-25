@@ -30,6 +30,7 @@ from backend.app.routers.settings import router as settings_router
 from backend.app.routers.dependencies import router as dependencies_router
 from backend.app.routers.focus import router as focus_router
 from backend.app.routers.quote import router as quote_router
+from backend.app.routers.sync import router as sync_router
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -82,6 +83,7 @@ app.include_router(settings_router, dependencies=[Depends(get_current_user)])
 app.include_router(dependencies_router, dependencies=[Depends(get_current_user)])
 app.include_router(focus_router, dependencies=[Depends(get_current_user)])
 app.include_router(quote_router, dependencies=[Depends(get_current_user)])
+app.include_router(sync_router, dependencies=[Depends(get_current_user)])
 
 @app.on_event("startup")
 def create_tables():
@@ -91,7 +93,7 @@ def create_tables():
     # Import all active models so Base.metadata knows about them
     from backend.app.models import (
         Project, Tag, Subtask, ActivityLog, Task,
-        TaskDependency, UserSettings, FocusSession
+        TaskDependency, UserSettings, FocusSession, SyncOperation
     )
     Base.metadata.create_all(bind=engine)
 

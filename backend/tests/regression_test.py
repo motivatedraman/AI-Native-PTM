@@ -721,10 +721,27 @@ try:
                     str(rows),
                 )
 
+            sync_ops = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_operations'"
+            ).fetchone()
+            check("sync_operations table exists after upgrade", bool(sync_ops), "")
+            op_indexes = con.execute("PRAGMA index_list('sync_operations')").fetchall()
+            check(
+                "sync_operations.op_id has a unique index",
+                any(row[1] == "ix_sync_operations_op_id" and row[2] == 1 for row in op_indexes),
+                str(op_indexes),
+            )
             con.close()
 
             r = run_alembic("downgrade", "a2b3c4d5e6f7")
             check("alembic downgrade to previous head", r.returncode == 0, r.stderr[-500:])
+            if r.returncode == 0:
+                con = sqlite3.connect(migration_db)
+                dropped = con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_operations'"
+                ).fetchone()
+                con.close()
+                check("sync_operations table dropped by downgrade", not dropped, str(dropped))
             r = run_alembic("upgrade", "head")
             check("alembic re-upgrade head", r.returncode == 0, r.stderr[-500:])
 

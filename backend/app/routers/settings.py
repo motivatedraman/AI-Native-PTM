@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from backend.app.database import get_db
 from backend.app.models.user_settings import UserSettings
 from backend.app.schemas import UserSettingsResponse, UserSettingsUpdateRequest
+from backend.app.services.npt import utcnow
 
 router = APIRouter(prefix="/api/settings", tags=["User Settings"])
 
@@ -49,6 +50,9 @@ def update_settings(payload: UserSettingsUpdateRequest, db: Session = Depends(ge
         settings.daily_chunks = payload.daily_chunks
     if payload.timezone is not None:
         settings.timezone = payload.timezone
+    # A PATCH is a new server revision even when the submitted values match
+    # what is stored, so offline clients see a version bump to reconcile.
+    settings.updated_at = utcnow()
     db.commit()
     db.refresh(settings)
     return _to_response(settings)

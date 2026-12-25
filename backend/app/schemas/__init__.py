@@ -16,3 +16,6 @@ from backend.app.schemas.ai import (
     UserSettingsResponse, UserSettingsUpdateRequest,
     TaskDependencyRequest, TaskDependencyResponse
 )
+from backend.app.schemas.sync import (
+    SyncPushRequest, SyncPushResponse, SyncSnapshotResponse
+)
