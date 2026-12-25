@@ -19,6 +19,9 @@ class ProjectUpdate(BaseModel):
 
 class ProjectResponse(ProjectBase):
     id: int
+    sync_id: str
+    version: int
+    deleted_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
     task_count: Optional[int] = 0

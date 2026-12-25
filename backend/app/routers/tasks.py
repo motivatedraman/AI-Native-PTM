@@ -2,10 +2,10 @@ from datetime import datetime, timedelta
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session, selectinload
-from sqlalchemy import or_, desc
+from sqlalchemy import or_, desc, and_
 
 from backend.app.database import get_db
-from backend.app.models import Task, Project, Tag, Subtask
+from backend.app.models import Task, Project, Tag, Subtask, FocusSession, TaskDependency
 from backend.app.schemas import (
     TaskCreate, TaskUpdate, TaskResponse, TaskQuickAdd,
     SubtaskCreate, SubtaskUpdate, SubtaskResponse
@@ -26,6 +26,7 @@ def _apply_task_filters(
     tag: Optional[str] = None,
     search: Optional[str] = None,
 ):
+    query = query.filter(Task.deleted_at.is_(None))
     if status:
         query = query.filter(Task.status == status)
     if category:
@@ -35,7 +36,9 @@ def _apply_task_filters(
     if priority:
         query = query.filter(Task.priority == priority)
     if tag:
-        query = query.filter(Task.tags.any(Tag.name.ilike(tag)))
+        query = query.filter(Task.tags.any(
+            and_(Tag.name.ilike(tag), Tag.deleted_at.is_(None))
+        ))
     if search:
         search_fmt = f"%{search}%"
         query = query.filter(or_(Task.title.ilike(search_fmt), Task.description.ilike(search_fmt)))
@@ -43,7 +46,9 @@ def _apply_task_filters(
 
 
 def _validate_project_exists(db: Session, project_id: Optional[int]) -> None:
-    if project_id is not None and not db.query(Project.id).filter(Project.id == project_id).first():
+    if project_id is not None and not db.query(Project.id).filter(
+        Project.id == project_id, Project.deleted_at.is_(None)
+    ).first():
         raise HTTPException(status_code=400, detail="Project not found")
 
 
@@ -57,7 +62,9 @@ def _validate_parent_task(
     if task_id is not None and parent_task_id == task_id:
         raise HTTPException(status_code=400, detail="Task cannot be its own parent")
 
-    parent = db.query(Task).filter(Task.id == parent_task_id).first()
+    parent = db.query(Task).filter(
+        Task.id == parent_task_id, Task.deleted_at.is_(None)
+    ).first()
     if not parent:
         raise HTTPException(status_code=400, detail="Parent task not found")
     if task_id is None:
@@ -71,7 +78,9 @@ def _validate_parent_task(
         if current.parent_task_id in seen:
             break
         seen.add(current.parent_task_id)
-        current = db.query(Task).filter(Task.id == current.parent_task_id).first()
+        current = db.query(Task).filter(
+            Task.id == current.parent_task_id, Task.deleted_at.is_(None)
+        ).first()
         if not current:
             break
 
@@ -80,7 +89,9 @@ def _validate_tags(db: Session, tag_ids: Optional[List[int]]) -> List[Tag]:
     if not tag_ids:
         return []
     unique_ids = set(tag_ids)
-    tags = db.query(Tag).filter(Tag.id.in_(unique_ids)).all()
+    tags = db.query(Tag).filter(
+        Tag.id.in_(unique_ids), Tag.deleted_at.is_(None)
+    ).all()
     if len(tags) != len(unique_ids):
         raise HTTPException(status_code=400, detail="One or more tags not found")
     return tags
@@ -218,7 +229,10 @@ async def quick_add_task(payload: TaskQuickAdd, db: Session = Depends(get_db)):
     # Resolve project if suggested
     project_id = None
     if parsed.suggested_project:
-        project = db.query(Project).filter(Project.name.ilike(parsed.suggested_project)).first()
+        project = db.query(Project).filter(
+            Project.name.ilike(parsed.suggested_project),
+            Project.deleted_at.is_(None),
+        ).first()
         if project:
             project_id = project.id
 
@@ -259,7 +273,9 @@ async def quick_add_task(payload: TaskQuickAdd, db: Session = Depends(get_db)):
     # Link tags matching suggested_tags
     if parsed.suggested_tags:
         for t_name in parsed.suggested_tags:
-            tag = db.query(Tag).filter(Tag.name.ilike(t_name)).first()
+            tag = db.query(Tag).filter(
+                Tag.name.ilike(t_name), Tag.deleted_at.is_(None)
+            ).first()
             if not tag:
                 tag = Tag(name=t_name)
                 db.add(tag)
@@ -274,14 +290,18 @@ async def quick_add_task(payload: TaskQuickAdd, db: Session = Depends(get_db)):
 
 @router.get("/{task_id}", response_model=TaskResponse)
 def get_task(task_id: int, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
 
 @router.patch("/{task_id}", response_model=TaskResponse)
 def update_task(task_id: int, task_update: TaskUpdate, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -309,6 +329,7 @@ def update_task(task_id: int, task_update: TaskUpdate, db: Session = Depends(get
         task.due_date = as_utc(task.due_date)
 
     # If status changed
+    task.updated_at = utcnow()
     if task.status != old_status:
         if task.status == "done":
             task.completed_at = utcnow()
@@ -329,7 +350,6 @@ def update_task(task_id: int, task_update: TaskUpdate, db: Session = Depends(get
     else:
         log_activity(db, action_type="task_edited", description=f"Updated details for '{task.title}'", task_id=task.id)
 
-    task.updated_at = utcnow()
     db.commit()
     db.refresh(task)
     return task
@@ -361,7 +381,9 @@ def _next_due_date(base_dt: Optional[datetime], rule: str) -> datetime:
 
 @router.post("/{task_id}/complete", response_model=TaskResponse)
 def complete_task(task_id: int, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -410,7 +432,9 @@ def complete_task(task_id: int, db: Session = Depends(get_db)):
 
 @router.post("/{task_id}/reopen", response_model=TaskResponse)
 def reopen_task(task_id: int, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -425,7 +449,9 @@ def reopen_task(task_id: int, db: Session = Depends(get_db)):
 
 @router.post("/{task_id}/log-time", response_model=TaskResponse)
 def log_task_time(task_id: int, minutes: int = Query(..., ge=1, le=1440), db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -445,12 +471,40 @@ def log_task_time(task_id: int, minutes: int = Query(..., ge=1, le=1440), db: Se
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(task_id: int, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
     title = task.title
-    db.delete(task)
+    now = utcnow()
+
+    # Tombstone children and relations instead of physically deleting them.
+    for subtask in db.query(Subtask).filter(
+        Subtask.task_id == task.id, Subtask.deleted_at.is_(None)
+    ).all():
+        subtask.soft_delete(now)
+
+    for dep in db.query(TaskDependency).filter(
+        TaskDependency.deleted_at.is_(None),
+        or_(TaskDependency.task_id == task.id, TaskDependency.depends_on_id == task.id),
+    ).all():
+        dep.soft_delete(now)
+
+    # Match the old DB cascade: child tasks are unlinked, focus sessions keep
+    # their record but lose the deleted task reference, and tag joins go away.
+    for child in db.query(Task).filter(
+        Task.parent_task_id == task.id, Task.deleted_at.is_(None)
+    ).all():
+        child.parent_task_id = None
+    for session in db.query(FocusSession).filter(
+        FocusSession.task_id == task.id, FocusSession.deleted_at.is_(None)
+    ).all():
+        session.task_id = None
+    task.tags.clear()
+
+    task.soft_delete(now)
     db.commit()
 
     log_activity(db, action_type="task_deleted", description=f"Deleted task '{title}'")
@@ -459,7 +513,9 @@ def delete_task(task_id: int, db: Session = Depends(get_db)):
 # Subtask Endpoints
 @router.post("/{task_id}/subtasks", response_model=SubtaskResponse, status_code=status.HTTP_201_CREATED)
 def add_subtask(task_id: int, sub_in: SubtaskCreate, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -476,7 +532,11 @@ def add_subtask(task_id: int, sub_in: SubtaskCreate, db: Session = Depends(get_d
 
 @router.patch("/{task_id}/subtasks/{subtask_id}", response_model=SubtaskResponse)
 def update_subtask(task_id: int, subtask_id: int, sub_up: SubtaskUpdate, db: Session = Depends(get_db)):
-    subtask = db.query(Subtask).filter(Subtask.id == subtask_id, Subtask.task_id == task_id).first()
+    subtask = db.query(Subtask).filter(
+        Subtask.id == subtask_id,
+        Subtask.task_id == task_id,
+        Subtask.deleted_at.is_(None),
+    ).first()
     if not subtask:
         raise HTTPException(status_code=404, detail="Subtask not found")
 
@@ -490,10 +550,14 @@ def update_subtask(task_id: int, subtask_id: int, sub_up: SubtaskUpdate, db: Ses
 
 @router.delete("/{task_id}/subtasks/{subtask_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_subtask(task_id: int, subtask_id: int, db: Session = Depends(get_db)):
-    subtask = db.query(Subtask).filter(Subtask.id == subtask_id, Subtask.task_id == task_id).first()
+    subtask = db.query(Subtask).filter(
+        Subtask.id == subtask_id,
+        Subtask.task_id == task_id,
+        Subtask.deleted_at.is_(None),
+    ).first()
     if not subtask:
         raise HTTPException(status_code=404, detail="Subtask not found")
 
-    db.delete(subtask)
+    subtask.soft_delete()
     db.commit()
     return None

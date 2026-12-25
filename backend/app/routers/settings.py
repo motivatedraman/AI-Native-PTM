@@ -9,7 +9,10 @@ router = APIRouter(prefix="/api/settings", tags=["User Settings"])
 
 
 def _get_or_create_settings(db: Session) -> UserSettings:
-    settings = db.query(UserSettings).filter(UserSettings.user_key == "default").first()
+    settings = db.query(UserSettings).filter(
+        UserSettings.user_key == "default",
+        UserSettings.deleted_at.is_(None),
+    ).first()
     if not settings:
         settings = UserSettings(user_key="default")
         db.add(settings)
@@ -18,15 +21,21 @@ def _get_or_create_settings(db: Session) -> UserSettings:
     return settings
 
 
-@router.get("", response_model=UserSettingsResponse)
-def get_settings(db: Session = Depends(get_db)):
-    settings = _get_or_create_settings(db)
+def _to_response(settings: UserSettings) -> UserSettingsResponse:
     return UserSettingsResponse(
+        sync_id=settings.sync_id,
+        version=settings.version,
+        deleted_at=settings.deleted_at,
         available_start_hour=settings.available_start_hour,
         available_end_hour=settings.available_end_hour,
         daily_chunks=settings.daily_chunks,
         timezone=settings.timezone,
     )
+
+
+@router.get("", response_model=UserSettingsResponse)
+def get_settings(db: Session = Depends(get_db)):
+    return _to_response(_get_or_create_settings(db))
 
 
 @router.patch("", response_model=UserSettingsResponse)
@@ -42,9 +51,4 @@ def update_settings(payload: UserSettingsUpdateRequest, db: Session = Depends(ge
         settings.timezone = payload.timezone
     db.commit()
     db.refresh(settings)
-    return UserSettingsResponse(
-        available_start_hour=settings.available_start_hour,
-        available_end_hour=settings.available_end_hour,
-        daily_chunks=settings.daily_chunks,
-        timezone=settings.timezone,
-    )
+    return _to_response(settings)

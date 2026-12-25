@@ -12,7 +12,10 @@ Run: backend/.venv/bin/python backend/tests/regression_test.py
 import asyncio
 import importlib.util
 import os
+import sqlite3
+import subprocess
 import sys
+import uuid
 from datetime import datetime
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -296,6 +299,273 @@ with TestClient(app) as client:
                 json={"actual_minutes": 0, "status": "abandoned"},
             )
 
+    # ------------------------------------------------------------ Sync metadata and tombstones
+    section("Sync metadata and tombstones")
+    settings_before = client.get("/api/settings").json()
+    check(
+        "settings exposes sync metadata",
+        bool(settings_before.get("sync_id")) and settings_before.get("version", 0) >= 1,
+        str(settings_before),
+    )
+    settings_after = client.patch("/api/settings", json={"timezone": "Asia/Kathmandu"}).json()
+    check(
+        "settings patch increments version",
+        settings_after.get("version") == settings_before["version"] + 1,
+        f"{settings_before.get('version')} -> {settings_after.get('version')}",
+    )
+
+    sync_project = client.post("/api/projects", json={"name": "Sync Tombstone Project"}).json()
+    sync_tag = client.post("/api/tags", json={"name": "SyncTombstoneTag"}).json()
+    check(
+        "project response exposes sync metadata",
+        bool(sync_project.get("sync_id")) and sync_project.get("version") == 1,
+        str(sync_project),
+    )
+    check(
+        "tag response exposes sync metadata",
+        bool(sync_tag.get("sync_id")) and sync_tag.get("version") == 1,
+        str(sync_tag),
+    )
+
+    victim = client.post(
+        "/api/tasks",
+        json={
+            "title": "Victim task",
+            "project_id": sync_project["id"],
+            "tag_ids": [sync_tag["id"]],
+            "initial_subtasks": ["Victim sub one", "Victim sub two"],
+        },
+    ).json()
+    check(
+        "task response exposes sync metadata",
+        bool(victim.get("sync_id")) and victim.get("version") == 1 and victim.get("deleted_at") is None,
+        str(victim),
+    )
+    check(
+        "subtask response exposes sync metadata",
+        bool(victim.get("subtasks"))
+        and all(s.get("sync_id") and s.get("version") == 1 for s in victim["subtasks"]),
+        str(victim.get("subtasks")),
+    )
+    victim_version = victim["version"]
+    victim_patched = client.patch(
+        f"/api/tasks/{victim['id']}", json={"title": "Victim task edited"}
+    ).json()
+    check(
+        "task patch increments version once",
+        victim_patched.get("version") == victim_version + 1,
+        f"{victim_version} -> {victim_patched.get('version')}",
+    )
+
+    child = client.post(
+        "/api/tasks", json={"title": "Victim child", "parent_task_id": victim["id"]}
+    ).json()
+    blocker = client.post("/api/tasks", json={"title": "Victim blocker"}).json()
+    dependent = client.post("/api/tasks", json={"title": "Victim dependent"}).json()
+    r = client.post(
+        f"/api/tasks/{victim['id']}/dependencies",
+        json={"depends_on_id": blocker["id"]},
+    )
+    check("victim dependency created -> 201", r.status_code == 201, f"got {r.status_code}: {r.text[:200]}")
+    dep_out_id = r.json().get("id") if r.status_code == 201 else None
+    r = client.post(
+        f"/api/tasks/{dependent['id']}/dependencies",
+        json={"depends_on_id": victim["id"]},
+    )
+    check("dependent-on-victim dependency created -> 201", r.status_code == 201, f"got {r.status_code}: {r.text[:200]}")
+    dep_in_id = r.json().get("id") if r.status_code == 201 else None
+
+    fs = client.post(
+        "/api/focus/sessions", json={"task_id": victim["id"], "planned_minutes": 5}
+    )
+    check("focus session bound to victim -> 201", fs.status_code == 201, f"got {fs.status_code}: {fs.text[:200]}")
+    fs_id = fs.json().get("id") if fs.status_code == 201 else None
+    victim_version_before_delete = client.get(f"/api/tasks/{victim['id']}").json().get("version")
+
+    r = client.delete(f"/api/tasks/{victim['id']}")
+    check("delete task with relations -> 204", r.status_code == 204, f"got {r.status_code}: {r.text[:200]}")
+    check(
+        "deleted task -> 404",
+        client.get(f"/api/tasks/{victim['id']}").status_code == 404,
+    )
+    check(
+        "second task delete -> 404",
+        client.delete(f"/api/tasks/{victim['id']}").status_code == 404,
+    )
+    listed = client.get("/api/tasks", params={"limit": 5000}).json()
+    check("deleted task excluded from list", all(t["id"] != victim["id"] for t in listed))
+    matching_count = client.get(
+        "/api/tasks/count", params={"search": "Victim task edited"}
+    ).json().get("total")
+    check("deleted task excluded from count", matching_count == 0, f"count={matching_count}")
+    child_after = client.get(f"/api/tasks/{child['id']}").json()
+    check(
+        "deleting task unlinks child",
+        child_after.get("parent_task_id") is None,
+        str(child_after.get("parent_task_id")),
+    )
+
+    with engine.connect() as conn:
+        row = conn.execute(
+            text("SELECT sync_id, version, deleted_at FROM tasks WHERE id = :id"),
+            {"id": victim["id"]},
+        ).mappings().first()
+        check(
+            "task delete is a tombstone",
+            row is not None
+            and row["deleted_at"] is not None
+            and row["sync_id"] == victim["sync_id"]
+            and row["version"] == victim_version_before_delete + 1,
+            str(dict(row)) if row else "missing",
+        )
+        sub_rows = conn.execute(
+            text("SELECT deleted_at, version FROM subtasks WHERE task_id = :id"),
+            {"id": victim["id"]},
+        ).all()
+        check(
+            "task subtasks tombstoned",
+            len(sub_rows) == 2 and all(d is not None and v == 2 for d, v in sub_rows),
+            str(sub_rows),
+        )
+        joins = conn.execute(
+            text("SELECT COUNT(*) FROM task_tags WHERE task_id = :id"),
+            {"id": victim["id"]},
+        ).scalar()
+        check("task tag joins cleared", joins == 0, f"joins={joins}")
+        dep_rows = conn.execute(
+            text("SELECT deleted_at FROM task_dependencies WHERE id IN (:a, :b)"),
+            {"a": dep_out_id, "b": dep_in_id},
+        ).all()
+        check(
+            "task dependencies tombstoned",
+            len(dep_rows) == 2 and all(d is not None for (d,) in dep_rows),
+            str(dep_rows),
+        )
+        fs_row = conn.execute(
+            text("SELECT task_id, version FROM focus_sessions WHERE id = :id"),
+            {"id": fs_id},
+        ).mappings().first()
+        check(
+            "focus session unlinked from deleted task",
+            fs_row is not None and fs_row["task_id"] is None and fs_row["version"] == 2,
+            str(dict(fs_row)) if fs_row else "missing",
+        )
+
+    deps_list = client.get(f"/api/tasks/{dependent['id']}/dependencies").json()
+    check("tombstoned dependency excluded from list", deps_list == [], str(deps_list))
+    r = client.post(
+        f"/api/tasks/{dependent['id']}/dependencies",
+        json={"depends_on_id": victim["id"]},
+    )
+    check("dependency on deleted task -> 404", r.status_code == 404, f"got {r.status_code}")
+
+    r = client.post(
+        f"/api/tasks/{dependent['id']}/dependencies",
+        json={"depends_on_id": blocker["id"]},
+    )
+    check("dependency can be added after prior tombstone", r.status_code == 201, f"got {r.status_code}: {r.text[:200]}")
+    if r.status_code == 201:
+        dep_new_id = r.json()["id"]
+        r = client.delete(f"/api/tasks/{dependent['id']}/dependencies/{dep_new_id}")
+        check("delete dependency -> 204", r.status_code == 204, f"got {r.status_code}")
+        with engine.connect() as conn:
+            drow = conn.execute(
+                text("SELECT deleted_at, version FROM task_dependencies WHERE id = :id"),
+                {"id": dep_new_id},
+            ).mappings().first()
+            check(
+                "dependency delete is a tombstone",
+                drow is not None and drow["deleted_at"] is not None and drow["version"] == 2,
+                str(dict(drow)) if drow else "missing",
+            )
+        r = client.post(
+            f"/api/tasks/{dependent['id']}/dependencies",
+            json={"depends_on_id": blocker["id"]},
+        )
+        check("dependency can be re-added after delete", r.status_code == 201, f"got {r.status_code}: {r.text[:200]}")
+        if r.status_code == 201:
+            client.delete(f"/api/tasks/{dependent['id']}/dependencies/{r.json()['id']}")
+
+    if fs_id is not None:
+        client.patch(
+            f"/api/focus/sessions/{fs_id}",
+            json={"actual_minutes": 0, "status": "abandoned"},
+        )
+
+    subtask_host = client.post(
+        "/api/tasks",
+        json={"title": "Subtask tombstone host", "initial_subtasks": ["Delete me"]},
+    ).json()
+    subtask = subtask_host["subtasks"][0]
+    r = client.delete(f"/api/tasks/{subtask_host['id']}/subtasks/{subtask['id']}")
+    check("delete subtask -> 204", r.status_code == 204, f"got {r.status_code}")
+    r = client.patch(
+        f"/api/tasks/{subtask_host['id']}/subtasks/{subtask['id']}",
+        json={"title": "Nope"},
+    )
+    check("deleted subtask patch -> 404", r.status_code == 404, f"got {r.status_code}")
+    check(
+        "deleted subtask absent from task",
+        client.get(f"/api/tasks/{subtask_host['id']}").json().get("subtasks") == [],
+    )
+    with engine.connect() as conn:
+        srow = conn.execute(
+            text("SELECT deleted_at, version FROM subtasks WHERE id = :id"),
+            {"id": subtask["id"]},
+        ).mappings().first()
+        check(
+            "subtask delete is a tombstone",
+            srow is not None and srow["deleted_at"] is not None and srow["version"] == 2,
+            str(dict(srow)) if srow else "missing",
+        )
+
+    project_task = client.post(
+        "/api/tasks",
+        json={"title": "Project survivor", "project_id": sync_project["id"]},
+    ).json()
+    project_task_version = project_task["version"]
+    r = client.delete(f"/api/projects/{sync_project['id']}")
+    check("delete project -> 204", r.status_code == 204, f"got {r.status_code}")
+    check(
+        "deleted project -> 404",
+        client.get(f"/api/projects/{sync_project['id']}").status_code == 404,
+    )
+    check(
+        "deleted project excluded from list",
+        all(p["id"] != sync_project["id"] for p in client.get("/api/projects").json()),
+    )
+    after_unlink = client.get(f"/api/tasks/{project_task['id']}")
+    check(
+        "project delete keeps and unlinks task",
+        after_unlink.status_code == 200 and after_unlink.json().get("project_id") is None,
+        f"status={after_unlink.status_code} body={after_unlink.text[:200]}",
+    )
+    check(
+        "project unlink increments task version",
+        after_unlink.json().get("version") == project_task_version + 1,
+        f"{project_task_version} -> {after_unlink.json().get('version')}",
+    )
+    with engine.connect() as conn:
+        prow = conn.execute(
+            text("SELECT sync_id, deleted_at, version FROM projects WHERE id = :id"),
+            {"id": sync_project["id"]},
+        ).mappings().first()
+        check(
+            "project delete is a tombstone",
+            prow is not None
+            and prow["deleted_at"] is not None
+            and prow["sync_id"] == sync_project["sync_id"]
+            and prow["version"] == 2,
+            str(dict(prow)) if prow else "missing",
+        )
+    recreated = client.post("/api/projects", json={"name": "Sync Tombstone Project"})
+    check("project name can be reused after delete", recreated.status_code == 201, f"got {recreated.status_code}: {recreated.text[:200]}")
+    if recreated.status_code == 201:
+        check(
+            "recreated project gets new sync_id",
+            recreated.json()["sync_id"] != sync_project["sync_id"],
+        )
+
     # ------------------------------------------------------------ SQLite FK pragma
     section("SQLite foreign keys")
     with engine.connect() as conn:
@@ -383,6 +653,112 @@ with TestClient(app) as client:
     )
     check("sixth login attempt rate limited -> 429", rr.status_code == 429, f"got {rr.status_code}")
     check("rate limit includes Retry-After", "retry-after" in {k.lower() for k in rr.headers}, str(rr.headers))
+
+
+# ---------------------------------------------------------------- Alembic sync migration
+section("Alembic sync migration")
+migration_db = "/tmp/nexus_migration_regression.db"
+if os.path.exists(migration_db):
+    os.remove(migration_db)
+mig_env = os.environ.copy()
+mig_env["DATABASE_URL"] = f"sqlite:///{migration_db}"
+
+
+def run_alembic(*args):
+    return subprocess.run(
+        [sys.executable, "-m", "alembic", *args],
+        cwd=_PROJECT_ROOT,
+        env=mig_env,
+        capture_output=True,
+        text=True,
+    )
+
+
+try:
+    r = run_alembic("upgrade", "a2b3c4d5e6f7")
+    check("alembic upgrade to previous head", r.returncode == 0, r.stderr[-500:])
+    if r.returncode == 0:
+        con = sqlite3.connect(migration_db)
+        con.executescript(
+            """
+            INSERT INTO projects (id, name, category) VALUES (1, 'Migrated Project', 'Work');
+            INSERT INTO tags (id, name) VALUES (1, 'MigratedTag');
+            INSERT INTO tasks (id, title, project_id) VALUES (1, 'Migrated Task', 1);
+            INSERT INTO tasks (id, title) VALUES (2, 'Blocking Task');
+            INSERT INTO subtasks (id, task_id, title) VALUES (1, 1, 'Migrated Subtask');
+            INSERT INTO task_dependencies (id, task_id, depends_on_id) VALUES (1, 1, 2);
+            INSERT INTO focus_sessions (id, task_id, planned_minutes, status)
+                VALUES (1, 1, 25, 'completed');
+            INSERT INTO user_settings (id, user_key, timezone)
+                VALUES (1, 'default', 'Asia/Kathmandu');
+            """
+        )
+        con.commit()
+        con.close()
+
+        r = run_alembic("upgrade", "head")
+        check("alembic upgrade head", r.returncode == 0, r.stderr[-500:])
+        if r.returncode == 0:
+            con = sqlite3.connect(migration_db)
+            for table, expected in [
+                ("projects", 1),
+                ("tags", 1),
+                ("tasks", 2),
+                ("subtasks", 1),
+                ("task_dependencies", 1),
+                ("focus_sessions", 1),
+                ("user_settings", 1),
+            ]:
+                rows = con.execute(
+                    f"SELECT sync_id, version, deleted_at FROM {table}"
+                ).fetchall()
+                check(
+                    f"{table}: rows preserved and backfilled",
+                    len(rows) == expected
+                    and all(s and len(s) == 36 for s, v, d in rows)
+                    and len({s for s, v, d in rows}) == len(rows)
+                    and all(v == 1 and d is None for s, v, d in rows),
+                    str(rows),
+                )
+
+            con.close()
+
+            r = run_alembic("downgrade", "a2b3c4d5e6f7")
+            check("alembic downgrade to previous head", r.returncode == 0, r.stderr[-500:])
+            r = run_alembic("upgrade", "head")
+            check("alembic re-upgrade head", r.returncode == 0, r.stderr[-500:])
+
+            if r.returncode == 0:
+                con = sqlite3.connect(migration_db)
+                con.execute("UPDATE projects SET deleted_at = CURRENT_TIMESTAMP WHERE id = 1")
+                con.execute(
+                    "INSERT INTO projects (id, name, sync_id, deleted_at) "
+                    "VALUES (2, 'Migrated Project', ?, CURRENT_TIMESTAMP)",
+                    (str(uuid.uuid4()),),
+                )
+                con.execute(
+                    "INSERT INTO projects (id, name, sync_id) VALUES (3, 'Migrated Project', ?)",
+                    (str(uuid.uuid4()),),
+                )
+                con.commit()
+                try:
+                    con.execute(
+                        "INSERT INTO projects (id, name, sync_id) "
+                        "VALUES (4, 'Migrated Project', ?)",
+                        (str(uuid.uuid4()),),
+                    )
+                    duplicate_rejected = False
+                except sqlite3.IntegrityError:
+                    duplicate_rejected = True
+                con.rollback()
+                check(
+                    "partial unique rejects active duplicate, allows tombstones",
+                    duplicate_rejected,
+                )
+                con.close()
+finally:
+    if os.path.exists(migration_db):
+        os.remove(migration_db)
 
 
 print(f"\n{passes} passed, {len(failures)} failed")

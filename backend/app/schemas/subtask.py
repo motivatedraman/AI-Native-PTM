@@ -18,6 +18,9 @@ class SubtaskUpdate(BaseModel):
 class SubtaskResponse(SubtaskBase):
     id: int
     task_id: int
+    sync_id: str
+    version: int
+    deleted_at: Optional[datetime] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

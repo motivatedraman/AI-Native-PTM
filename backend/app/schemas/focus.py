@@ -18,6 +18,9 @@ class FocusSessionUpdate(BaseModel):
 
 class FocusSessionResponse(BaseModel):
     id: int
+    sync_id: str
+    version: int
+    deleted_at: Optional[datetime] = None
     task_id: Optional[int] = None
     planned_minutes: int
     actual_minutes: Optional[int] = None

@@ -1,18 +1,19 @@
 from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Boolean, Index, text
 from sqlalchemy.orm import relationship
 from backend.app.database import Base
+from backend.app.models.sync import SyncableMixin
 from backend.app.services.npt import utcnow
 
 
-class FocusSession(Base):
+class FocusSession(SyncableMixin, Base):
     __tablename__ = "focus_sessions"
     __table_args__ = (
         Index(
             "uq_focus_sessions_single_active",
             "status",
             unique=True,
-            sqlite_where=text("status = 'active'"),
-            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active' AND deleted_at IS NULL"),
+            postgresql_where=text("status = 'active' AND deleted_at IS NULL"),
         ),
     )
 

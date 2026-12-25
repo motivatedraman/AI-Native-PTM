@@ -22,16 +22,21 @@ def start_focus_session(payload: FocusSessionCreate, db: Session = Depends(get_d
     """Start a new focus timer session, optionally bound to a task."""
     task = None
     if payload.task_id is not None:
-        task = db.query(Task).filter(Task.id == payload.task_id).first()
+        task = db.query(Task).filter(
+            Task.id == payload.task_id, Task.deleted_at.is_(None)
+        ).first()
         if not task:
             raise HTTPException(status_code=404, detail="Task not found")
 
-    active = db.query(FocusSession.id).filter(FocusSession.status == "active").first()
+    active = db.query(FocusSession.id).filter(
+        FocusSession.status == "active",
+        FocusSession.deleted_at.is_(None),
+    ).first()
     if active:
         raise HTTPException(status_code=409, detail="A focus session is already active")
 
     session = FocusSession(
-        task_id=payload.task_id,
+        task_id=task.id if task else None,
         planned_minutes=payload.planned_minutes,
         status="active",
         started_at=utcnow()
@@ -71,7 +76,10 @@ def start_focus_session(payload: FocusSessionCreate, db: Session = Depends(get_d
 @router.patch("/sessions/{session_id}", response_model=FocusSessionResponse)
 def end_focus_session(session_id: int, payload: FocusSessionUpdate, db: Session = Depends(get_db)):
     """End a focus session: records actual minutes and logs them against the task."""
-    session = db.query(FocusSession).filter(FocusSession.id == session_id).first()
+    session = db.query(FocusSession).filter(
+        FocusSession.id == session_id,
+        FocusSession.deleted_at.is_(None),
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Focus session not found")
     if session.status != "active":
@@ -86,12 +94,17 @@ def end_focus_session(session_id: int, payload: FocusSessionUpdate, db: Session 
     # and only the one that changes the row may add minutes to the task.
     result = db.execute(
         sa_update(FocusSession)
-        .where(FocusSession.id == session_id, FocusSession.status == "active")
+        .where(
+            FocusSession.id == session_id,
+            FocusSession.status == "active",
+            FocusSession.deleted_at.is_(None),
+        )
         .values(
             actual_minutes=actual_minutes if actual_minutes is not None else 0,
             status=final_status,
             break_taken=break_taken,
             ended_at=utcnow(),
+            version=FocusSession.version + 1,
         )
     )
     if result.rowcount != 1:
@@ -100,7 +113,9 @@ def end_focus_session(session_id: int, payload: FocusSessionUpdate, db: Session 
 
     logged_task: Optional[Task] = None
     if session.task_id:
-        task = db.query(Task).filter(Task.id == session.task_id).first()
+        task = db.query(Task).filter(
+            Task.id == session.task_id, Task.deleted_at.is_(None)
+        ).first()
         if task:
             logged_task = task
             if actual_minutes and actual_minutes > 0:
@@ -137,6 +152,7 @@ def list_focus_sessions(
     # relationships must be eager-loaded or each session lazy-loads them.
     sessions = (
         db.query(FocusSession)
+        .filter(FocusSession.deleted_at.is_(None))
         .options(
             selectinload(FocusSession.task).selectinload(Task.subtasks),
             selectinload(FocusSession.task).selectinload(Task.tags),
@@ -159,7 +175,10 @@ def export_focus_sessions(
     sessions = (
         db.query(FocusSession)
         .options(selectinload(FocusSession.task))
-        .filter(FocusSession.started_at >= cutoff)
+        .filter(
+            FocusSession.started_at >= cutoff,
+            FocusSession.deleted_at.is_(None),
+        )
         .order_by(desc(FocusSession.started_at))
         .all()
     )
@@ -171,7 +190,7 @@ def export_focus_sessions(
         writer.writerow([
             s.started_at.isoformat() if s.started_at else "",
             s.ended_at.isoformat() if s.ended_at else "",
-            s.task.title if s.task else "",
+            s.task.title if s.task and s.task.deleted_at is None else "",
             s.planned_minutes,
             s.actual_minutes if s.actual_minutes is not None else 0,
             s.status,

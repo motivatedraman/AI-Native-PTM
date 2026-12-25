@@ -1,9 +1,11 @@
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 from backend.app.database import Base
+from backend.app.models.sync import SyncableMixin
 from backend.app.services.npt import utcnow
 
-class Subtask(Base):
+
+class Subtask(SyncableMixin, Base):
     __tablename__ = "subtasks"
 
     id = Column(Integer, primary_key=True, index=True)

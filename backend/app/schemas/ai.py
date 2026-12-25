@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 
@@ -130,6 +131,9 @@ class AIChatResponse(BaseModel):
     actions: List[Dict[str, Any]] = []
 
 class UserSettingsResponse(BaseModel):
+    sync_id: str
+    version: int
+    deleted_at: Optional[datetime] = None
     available_start_hour: int
     available_end_hour: int
     daily_chunks: Optional[List[Dict[str, str]]] = None
@@ -146,6 +150,9 @@ class TaskDependencyRequest(BaseModel):
 
 class TaskDependencyResponse(BaseModel):
     id: int
+    sync_id: str
+    version: int
+    deleted_at: Optional[datetime] = None
     task_id: int
     depends_on_id: int
     depends_on_title: Optional[str] = None

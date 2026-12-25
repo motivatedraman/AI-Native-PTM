@@ -44,6 +44,7 @@ def get_daily_log(
 
     # Completed tasks on this day
     completed_tasks = _task_eager_load(db.query(Task)).filter(
+        Task.deleted_at.is_(None),
         Task.completed_at >= day_start,
         Task.completed_at <= day_end
     ).all()
@@ -58,12 +59,15 @@ def get_daily_log(
     worked_ids = [t[0] for t in worked_on_task_ids if t[0] is not None]
 
     worked_on_tasks = (
-        _task_eager_load(db.query(Task)).filter(Task.id.in_(worked_ids)).all()
+        _task_eager_load(db.query(Task)).filter(
+            Task.deleted_at.is_(None), Task.id.in_(worked_ids)
+        ).all()
         if worked_ids else []
     )
 
     # Tasks created on this day
     created_tasks = _task_eager_load(db.query(Task)).filter(
+        Task.deleted_at.is_(None),
         Task.created_at >= day_start,
         Task.created_at <= day_end
     ).all()

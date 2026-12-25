@@ -24,7 +24,10 @@ from backend.app.services.npt import (
 
 
 def _get_user_settings(db: Session) -> UserSettings:
-    settings = db.query(UserSettings).filter(UserSettings.user_key == "default").first()
+    settings = db.query(UserSettings).filter(
+        UserSettings.user_key == "default",
+        UserSettings.deleted_at.is_(None),
+    ).first()
     if not settings:
         settings = UserSettings(user_key="default")
         db.add(settings)
@@ -49,6 +52,7 @@ class ContextResolver:
 
         # Today's tasks (due today)
         today_tasks = self.db.query(Task).filter(
+            Task.deleted_at.is_(None),
             Task.due_date >= day_start,
             Task.due_date <= day_end,
             Task.status != "done"
@@ -56,6 +60,7 @@ class ContextResolver:
 
         # Overdue tasks
         overdue_tasks = self.db.query(Task).filter(
+            Task.deleted_at.is_(None),
             Task.due_date < self.utc_now,
             Task.due_date.isnot(None),
             Task.status != "done"
@@ -65,6 +70,7 @@ class ContextResolver:
         week_end = self.today + timedelta(days=(7 - self.today.weekday()))
         week_end_start, _ = _day_bounds_utc(week_end)
         upcoming_tasks = self.db.query(Task).filter(
+            Task.deleted_at.is_(None),
             Task.due_date > self.utc_now,
             Task.due_date <= week_end_start,
             Task.status != "done"
@@ -72,16 +78,23 @@ class ContextResolver:
 
         # Tasks with no due date (floating)
         floating_tasks = self.db.query(Task).filter(
+            Task.deleted_at.is_(None),
             Task.due_date.is_(None),
             Task.status.notin_(["done"])
         ).order_by(Task.created_at.desc()).limit(20).all()
 
         # Active projects summary
-        projects = self.db.query(Project).all()
+        projects = self.db.query(Project).filter(Project.deleted_at.is_(None)).all()
         project_summaries = []
         for p in projects:
-            total = self.db.query(Task).filter(Task.project_id == p.id).count()
-            done = self.db.query(Task).filter(Task.project_id == p.id, Task.status == "done").count()
+            total = self.db.query(Task).filter(
+                Task.project_id == p.id, Task.deleted_at.is_(None)
+            ).count()
+            done = self.db.query(Task).filter(
+                Task.project_id == p.id,
+                Task.status == "done",
+                Task.deleted_at.is_(None),
+            ).count()
             remaining = total - done
             if remaining > 0:
                 project_summaries.append({
@@ -93,9 +106,13 @@ class ContextResolver:
 
         # Blocked tasks (dependencies not met)
         blocked_task_ids = []
-        deps = self.db.query(TaskDependency).all()
+        deps = self.db.query(TaskDependency).filter(
+            TaskDependency.deleted_at.is_(None)
+        ).all()
         for dep in deps:
-            blocking_task = self.db.query(Task).filter(Task.id == dep.depends_on_id).first()
+            blocking_task = self.db.query(Task).filter(
+                Task.id == dep.depends_on_id, Task.deleted_at.is_(None)
+            ).first()
             if blocking_task and blocking_task.status != "done":
                 blocked_task_ids.append(dep.task_id)
 
@@ -165,7 +182,9 @@ class ContextResolver:
                 remaining_minutes_today += dur
 
         # Total estimated work (accounting for time already spent)
-        all_pending = self.db.query(Task).filter(Task.status.notin_(["done"])).all()
+        all_pending = self.db.query(Task).filter(
+            Task.deleted_at.is_(None), Task.status.notin_(["done"])
+        ).all()
         total_estimated_minutes = sum(max(0, (t.estimated_minutes or 30) - (t.spent_minutes or 0)) for t in all_pending)
 
         return {
@@ -189,11 +208,13 @@ class ContextResolver:
 
     def get_task_context(self, task_id: int) -> Dict[str, Any]:
         """Context for a specific task (for decomposition, enrichment)."""
-        task = self.db.query(Task).filter(Task.id == task_id).first()
+        task = self.db.query(Task).filter(
+            Task.id == task_id, Task.deleted_at.is_(None)
+        ).first()
         if not task:
             return {"error": "Task not found"}
 
-        # Existing subtasks
+        # Existing subtasks (the relationship excludes tombstones)
         existing_subtasks = [
             {"title": s.title, "completed": s.is_completed}
             for s in task.subtasks
@@ -201,11 +222,14 @@ class ContextResolver:
 
         # Dependencies
         deps = self.db.query(TaskDependency).filter(
-            TaskDependency.task_id == task_id
+            TaskDependency.task_id == task_id,
+            TaskDependency.deleted_at.is_(None),
         ).all()
         dependencies = []
         for d in deps:
-            blocking = self.db.query(Task).filter(Task.id == d.depends_on_id).first()
+            blocking = self.db.query(Task).filter(
+                Task.id == d.depends_on_id, Task.deleted_at.is_(None)
+            ).first()
             if blocking:
                 dependencies.append({
                     "task_id": blocking.id,
@@ -215,11 +239,14 @@ class ContextResolver:
 
         # Dependents (tasks that depend on this one)
         dependents = self.db.query(TaskDependency).filter(
-            TaskDependency.depends_on_id == task_id
+            TaskDependency.depends_on_id == task_id,
+            TaskDependency.deleted_at.is_(None),
         ).all()
         dependent_tasks = []
         for d in dependents:
-            blocked = self.db.query(Task).filter(Task.id == d.task_id).first()
+            blocked = self.db.query(Task).filter(
+                Task.id == d.task_id, Task.deleted_at.is_(None)
+            ).first()
             if blocked:
                 dependent_tasks.append({
                     "task_id": blocked.id,
@@ -233,6 +260,7 @@ class ContextResolver:
             siblings = [
                 self._task_summary(t)
                 for t in self.db.query(Task).filter(
+                    Task.deleted_at.is_(None),
                     Task.project_id == task.project_id,
                     Task.id != task_id
                 ).limit(10).all()
@@ -248,9 +276,11 @@ class ContextResolver:
 
     def get_search_context(self) -> Dict[str, Any]:
         """Context for natural language search queries."""
-        all_tasks = self.db.query(Task).filter(Task.status != "done").order_by(Task.due_date.asc().nullslast()).limit(100).all()
-        projects = self.db.query(Project).all()
-        tags = self.db.query(Tag).all()
+        all_tasks = self.db.query(Task).filter(
+            Task.deleted_at.is_(None), Task.status != "done"
+        ).order_by(Task.due_date.asc().nullslast()).limit(100).all()
+        projects = self.db.query(Project).filter(Project.deleted_at.is_(None)).all()
+        tags = self.db.query(Tag).filter(Tag.deleted_at.is_(None)).all()
 
         return {
             "tasks": [self._task_summary(t) for t in all_tasks],
@@ -270,17 +300,20 @@ class ContextResolver:
 
         # Completed this week
         completed = self.db.query(Task).filter(
+            Task.deleted_at.is_(None),
             Task.completed_at >= ws_start,
             Task.completed_at <= we_end
         ).all()
 
         # Incomplete tasks
         incomplete = self.db.query(Task).filter(
+            Task.deleted_at.is_(None),
             Task.status != "done",
         ).all()
 
         # Overdue
         overdue = self.db.query(Task).filter(
+            Task.deleted_at.is_(None),
             Task.due_date < self.utc_now,
             Task.due_date.isnot(None),
             Task.status != "done"
@@ -323,11 +356,15 @@ class ContextResolver:
 
     def get_project_context(self, project_id: int) -> Dict[str, Any]:
         """Context for project intelligence."""
-        project = self.db.query(Project).filter(Project.id == project_id).first()
+        project = self.db.query(Project).filter(
+            Project.id == project_id, Project.deleted_at.is_(None)
+        ).first()
         if not project:
             return {"error": "Project not found"}
 
-        all_tasks = self.db.query(Task).filter(Task.project_id == project_id).all()
+        all_tasks = self.db.query(Task).filter(
+            Task.project_id == project_id, Task.deleted_at.is_(None)
+        ).all()
         completed = [t for t in all_tasks if t.status == "done"]
         remaining = [t for t in all_tasks if t.status != "done"]
         overdue = [t for t in remaining if t.due_date and t.due_date < self.utc_now]
@@ -335,9 +372,14 @@ class ContextResolver:
         # Blocked tasks
         blocked = []
         for t in remaining:
-            deps = self.db.query(TaskDependency).filter(TaskDependency.task_id == t.id).all()
+            deps = self.db.query(TaskDependency).filter(
+                TaskDependency.task_id == t.id,
+                TaskDependency.deleted_at.is_(None),
+            ).all()
             for d in deps:
-                blocking = self.db.query(Task).filter(Task.id == d.depends_on_id).first()
+                blocking = self.db.query(Task).filter(
+                    Task.id == d.depends_on_id, Task.deleted_at.is_(None)
+                ).first()
                 if blocking and blocking.status != "done":
                     blocked.append({
                         "task": self._task_summary(t),

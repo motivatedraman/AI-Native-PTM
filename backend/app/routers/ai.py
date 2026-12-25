@@ -1,5 +1,6 @@
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session, selectinload
 from datetime import datetime
 
@@ -85,7 +86,9 @@ async def parse_natural_language_task(payload: AITaskParseRequest):
 
 @router.post("/enrich-task/{task_id}", response_model=AITaskEnrichResponse)
 async def enrich_task(task_id: int, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     return await ai_service.enrich_task(title=task.title, description=task.description)
@@ -93,7 +96,9 @@ async def enrich_task(task_id: int, db: Session = Depends(get_db)):
 
 @router.post("/suggest-subtasks/{task_id}", response_model=AISubtaskSuggestResponse)
 async def suggest_subtasks(task_id: int, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     return await ai_service.suggest_subtasks(task_id=task.id, title=task.title)
@@ -104,7 +109,9 @@ async def suggest_subtasks(task_id: int, db: Session = Depends(get_db)):
 @router.post("/decompose/{task_id}", response_model=AIDecomposeResponse)
 async def decompose_task(task_id: int, db: Session = Depends(get_db)):
     """AI suggests subtask breakdown for a large task."""
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id, Task.deleted_at.is_(None)
+    ).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -159,7 +166,7 @@ async def execute_nl_search(payload: AINLSearchRequest, db: Session = Depends(ge
     nl_result = await ai_service.natural_language_search(payload.query, search_ctx)
 
     # Build query from filters
-    query = db.query(Task)
+    query = db.query(Task).filter(Task.deleted_at.is_(None))
     filters = nl_result.filters
 
     if filters.get("status"):
@@ -169,14 +176,18 @@ async def execute_nl_search(payload: AINLSearchRequest, db: Session = Depends(ge
     if filters.get("category"):
         query = query.filter(Task.category.in_(filters["category"]))
     if filters.get("project_name"):
-        project = db.query(Project).filter(Project.name.ilike(filters["project_name"])).first()
+        project = db.query(Project).filter(
+            Project.name.ilike(filters["project_name"]),
+            Project.deleted_at.is_(None),
+        ).first()
         if project:
             query = query.filter(Task.project_id == project.id)
     if filters.get("tag"):
-        query = query.filter(Task.tags.any(Tag.name.ilike(filters["tag"])))
+        query = query.filter(Task.tags.any(and_(
+            Tag.name.ilike(filters["tag"]), Tag.deleted_at.is_(None)
+        )))
     if filters.get("search_keyword"):
         kw = f"%{filters['search_keyword']}%"
-        from sqlalchemy import or_
         query = query.filter(or_(Task.title.ilike(kw), Task.description.ilike(kw)))
     if filters.get("completed") is True:
         query = query.filter(Task.status == "done")
@@ -252,6 +263,7 @@ async def enhanced_daily_summary(date_str: str, db: Session = Depends(get_db)):
     day_start, day_end = day_bounds_utc(day)
 
     completed_tasks = db.query(Task).filter(
+        Task.deleted_at.is_(None),
         Task.completed_at >= day_start, Task.completed_at <= day_end
     ).all()
 
@@ -260,6 +272,7 @@ async def enhanced_daily_summary(date_str: str, db: Session = Depends(get_db)):
     ).all()
 
     overdue_tasks = db.query(Task).filter(
+        Task.deleted_at.is_(None),
         Task.due_date < utcnow(),
         Task.due_date.isnot(None),
         Task.status != "done"

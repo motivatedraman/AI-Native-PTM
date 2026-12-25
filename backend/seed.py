@@ -37,6 +37,18 @@ def seed():
                 ("daily_chunks", "JSON", "JSON"),
             ],
         }
+        sync_tables = [
+            "projects", "tags", "tasks", "subtasks",
+            "task_dependencies", "focus_sessions", "user_settings",
+        ]
+        for table_name in sync_tables:
+            column_migrations.setdefault(table_name, []).extend([
+                ("sync_id", "VARCHAR(36)", "VARCHAR(36)"),
+                ("version", "INTEGER DEFAULT 1 NOT NULL", "INTEGER DEFAULT 1 NOT NULL"),
+                ("deleted_at", "TIMESTAMP", "TIMESTAMPTZ"),
+            ])
+
+        import uuid
 
         with engine.connect() as conn:
             for table_name, cols in column_migrations.items():
@@ -48,6 +60,18 @@ def seed():
                             conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"))
                             conn.commit()
                             print(f"[Seed] Added missing column: {table_name}.{col_name}")
+            for table_name in sync_tables:
+                if table_name not in existing_tables:
+                    continue
+                rows = conn.execute(text(
+                    f"SELECT id FROM {table_name} WHERE sync_id IS NULL"
+                )).fetchall()
+                for (row_id,) in rows:
+                    conn.execute(
+                        text(f"UPDATE {table_name} SET sync_id = :sid WHERE id = :id"),
+                        {"sid": str(uuid.uuid4()), "id": row_id},
+                    )
+                conn.commit()
     except Exception as ex:
         print(f"[Seed] Warning during column verification: {ex}")
 

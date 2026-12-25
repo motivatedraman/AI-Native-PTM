@@ -11,6 +11,9 @@ class TagCreate(TagBase):
 
 class TagResponse(TagBase):
     id: int
+    sync_id: str
+    version: int
+    deleted_at: Optional[datetime] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)

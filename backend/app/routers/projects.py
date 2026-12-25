@@ -15,7 +15,7 @@ def get_projects(
     category: Optional[str] = Query(None, description="Filter by category"),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Project)
+    query = db.query(Project).filter(Project.deleted_at.is_(None))
     if category:
         query = query.filter(Project.category.ilike(category))
 
@@ -29,7 +29,10 @@ def get_projects(
             func.count(Task.id),
             func.sum(case((Task.status == "done", 1), else_=0)),
         )
-        .filter(Task.project_id.in_([p.id for p in projects]))
+        .filter(
+            Task.project_id.in_([p.id for p in projects]),
+            Task.deleted_at.is_(None),
+        )
         .group_by(Task.project_id)
         .all()
     ) if projects else []
@@ -40,6 +43,9 @@ def get_projects(
         total, done = counts.get(p.id, (0, 0))
         res.append(ProjectResponse(
             id=p.id,
+            sync_id=p.sync_id,
+            version=p.version,
+            deleted_at=p.deleted_at,
             name=p.name,
             description=p.description,
             color=p.color,
@@ -61,7 +67,9 @@ def create_project(project_in: ProjectCreate, db: Session = Depends(get_db)):
     if not name:
         raise HTTPException(status_code=400, detail="Project name cannot be empty")
 
-    existing = db.query(Project).filter(Project.name.ilike(name)).first()
+    existing = db.query(Project).filter(
+        Project.name.ilike(name), Project.deleted_at.is_(None)
+    ).first()
     if existing:
         raise HTTPException(status_code=400, detail="Project with this name already exists")
 
@@ -79,6 +87,9 @@ def create_project(project_in: ProjectCreate, db: Session = Depends(get_db)):
 
     return ProjectResponse(
         id=project.id,
+        sync_id=project.sync_id,
+        version=project.version,
+        deleted_at=project.deleted_at,
         name=project.name,
         description=project.description,
         color=project.color,
@@ -91,15 +102,26 @@ def create_project(project_in: ProjectCreate, db: Session = Depends(get_db)):
 
 @router.get("/{project_id}", response_model=ProjectResponse)
 def get_project(project_id: int, db: Session = Depends(get_db)):
-    project = db.query(Project).filter(Project.id == project_id).first()
+    project = db.query(Project).filter(
+        Project.id == project_id, Project.deleted_at.is_(None)
+    ).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
-    total = db.query(func.count(Task.id)).filter(Task.project_id == project.id).scalar() or 0
-    done = db.query(func.count(Task.id)).filter(Task.project_id == project.id, Task.status == "done").scalar() or 0
+    total = db.query(func.count(Task.id)).filter(
+        Task.project_id == project.id, Task.deleted_at.is_(None)
+    ).scalar() or 0
+    done = db.query(func.count(Task.id)).filter(
+        Task.project_id == project.id,
+        Task.status == "done",
+        Task.deleted_at.is_(None),
+    ).scalar() or 0
 
     return ProjectResponse(
         id=project.id,
+        sync_id=project.sync_id,
+        version=project.version,
+        deleted_at=project.deleted_at,
         name=project.name,
         description=project.description,
         color=project.color,
@@ -112,18 +134,23 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project(project_id: int, db: Session = Depends(get_db)):
-    project = db.query(Project).filter(Project.id == project_id).first()
+    project = db.query(Project).filter(
+        Project.id == project_id, Project.deleted_at.is_(None)
+    ).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     name = project.name
 
     # Unlink tasks instead of deleting them (matches the UI promise:
-    # "Tasks will be unlinked but not deleted"). Bulk update bypasses the
-    # delete-orphan cascade on Project.tasks.
-    db.query(Task).filter(Task.project_id == project_id).update({"project_id": None}, synchronize_session=False)
+    # "Tasks will be unlinked but not deleted"). Iterate through the ORM so
+    # each task's sync version advances with the change.
+    for task in db.query(Task).filter(
+        Task.project_id == project_id, Task.deleted_at.is_(None)
+    ).all():
+        task.project_id = None
 
-    db.delete(project)
+    project.soft_delete()
     db.commit()
     log_activity(db, action_type="project_deleted", description=f"Deleted project '{name}'")
     return None
