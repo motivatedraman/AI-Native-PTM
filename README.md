@@ -292,6 +292,25 @@ The fix is an external Postgres database. Your code already supports it; only `D
 3. In Render, set `DATABASE_URL` to the same string under Environment. It is declared `sync: false` in `render.yaml` so the blueprint never overwrites it.
 4. Deploy.
 
+### Backup and restore
+
+Neon keeps point-in-time history in the console. For an independent logical
+backup, use the unpooled connection string from Neon's **Connect** dialog:
+
+```bash
+pg_dump "$NEON_UNPOOLED_URL" --no-owner --no-privileges -f nexus-backup.sql
+```
+
+Restore into a fresh Neon database/branch, not over the live one:
+
+```bash
+psql "$RESTORE_DATABASE_URL" -f nexus-backup.sql
+DATABASE_URL="$RESTORE_DATABASE_URL" ./setup.sh
+```
+
+`setup.sh` verifies the restored `alembic_version`, runs any pending
+migrations, seeds only what is missing, and checks the schema.
+
 ### Migrating your existing tasks
 
 Only if you want to bring tasks over from an older database. Skip it for a
